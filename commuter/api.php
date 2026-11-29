@@ -133,6 +133,7 @@ function handle_logout(): void {
 
 // ════════════════════════════════════════════════════════════
 //  GET ?action=live_jeepneys  (public)
+//  Hides offline units AND units whose driver marked the trip complete.
 // ════════════════════════════════════════════════════════════
 function handle_live_jeepneys(PDO $pdo): void {
     try {
@@ -170,6 +171,7 @@ function handle_live_jeepneys(PDO $pdo): void {
             )
             WHERE dl.updated_at >= NOW() - INTERVAL 10 MINUTE
               AND j.status != 'offline'
+              AND (dl.status IS NULL OR dl.status != 'complete')
             ORDER BY dl.updated_at DESC
         ");
 
@@ -200,6 +202,7 @@ function handle_live_jeepneys(PDO $pdo): void {
 
 // ════════════════════════════════════════════════════════════
 //  GET ?action=routes  (public)
+//  Completed units are excluded from each route's live list.
 // ════════════════════════════════════════════════════════════
 function handle_routes(PDO $pdo): void {
     try {
@@ -220,6 +223,7 @@ function handle_routes(PDO $pdo): void {
             LEFT JOIN driver_profiles dp  ON dp.id          = dj.driver_id
             LEFT JOIN driver_locations dl ON dl.account_id  = dp.account_id
                                           AND dl.updated_at >= NOW() - INTERVAL 10 MINUTE
+                                          AND (dl.status IS NULL OR dl.status != 'complete')
             LEFT JOIN trips t ON t.id = (
                 SELECT id FROM trips
                 WHERE jeepney_id = j.id
@@ -233,7 +237,7 @@ function handle_routes(PDO $pdo): void {
 
         $rows = $stmt->fetchAll();
 
-                $routes = [];
+        $routes = [];
         foreach ($rows as $row) {
             $rid = (int) $row['route_id'];
 
@@ -273,7 +277,7 @@ function handle_routes(PDO $pdo): void {
         }
 
         echo json_encode(['ok' => true, 'routes' => array_values($routes)]);
-        
+
     } catch (PDOException $e) {
         error_log('api/routes: ' . $e->getMessage());
         http_response_code(500);
