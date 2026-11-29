@@ -321,7 +321,8 @@ function handle_update_trip_status(PDO $pdo): void {
 
 // ════════════════════════════════════════════════════════════
 //  GET ?action=driver_bookings
-//  Returns pending + approved bookings for this driver's assigned unit
+//  Returns pending bookings for this driver's assigned unit
+//  (approved bookings are intentionally excluded)
 // ════════════════════════════════════════════════════════════
 function handle_driver_bookings(PDO $pdo): void {
     $accountId = (int) $_SESSION['account_id'];
@@ -340,7 +341,7 @@ function handle_driver_bookings(PDO $pdo): void {
             JOIN driver_profiles dp  ON dp.id = dj.driver_id
             LEFT JOIN routes r       ON r.id = b.route_id
             WHERE dp.account_id = ?
-              AND b.status IN ('pending', 'approved')
+              AND b.status = 'pending'
             ORDER BY b.booking_date ASC, b.booking_time ASC
         ");
         $stmt->execute([$accountId]);
