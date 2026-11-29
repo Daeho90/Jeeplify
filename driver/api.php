@@ -20,10 +20,10 @@ if (empty($_SESSION['account_id']) || ($_SESSION['role'] ?? '') !== 'driver') {
 $action = $_GET['action'] ?? $_POST['action'] ?? '';
 
 switch ($action) {
-    case 'get_driver_data':   handle_get_driver_data($pdo);   break;
-    case 'update_location':   handle_update_location($pdo);   break;
-    case 'update_trip_status':handle_update_trip_status($pdo);break;
-    case 'driver_bookings':   handle_driver_bookings($pdo);   break;
+    case 'get_driver_data':    handle_get_driver_data($pdo);    break;
+    case 'update_location':    handle_update_location($pdo);    break;
+    case 'update_trip_status': handle_update_trip_status($pdo); break;
+    case 'driver_bookings':    handle_driver_bookings($pdo);    break;
     default:
         http_response_code(400);
         echo json_encode(['ok' => false, 'message' => 'Unknown action.']);
@@ -130,7 +130,7 @@ function handle_get_driver_data(PDO $pdo): void {
 
 // ════════════════════════════════════════════════════════════
 //  POST ?action=update_location
-//  Body (form-encoded): lat, lng, eta_minutes, eta_dist_km, direction, status
+//  Body (form-encoded): lat, lng, heading, eta_minutes, eta_dist_km, direction, status
 //  Offline beacon: _offline=1 (sent via navigator.sendBeacon on page unload)
 // ════════════════════════════════════════════════════════════
 function handle_update_location(PDO $pdo): void {
@@ -190,30 +190,30 @@ function handle_update_location(PDO $pdo): void {
 
     $ALLOWED_STATUSES = ['on_route', 'traffic', 'maintenance', 'complete', 'idle'];
     $status = in_array($rawStatus, $ALLOWED_STATUSES) ? $rawStatus : 'on_route';
+
     $headingRaw = $_POST['heading'] ?? '';
     $heading = ($headingRaw !== '' && is_numeric($headingRaw))
-    ? fmod((float) $headingRaw + 360.0, 360.0)
-    : null;
+        ? fmod((float) $headingRaw + 360.0, 360.0)
+        : null;
 
     try {
-        // UPSERT — insert or update in one query (MySQL 8+ ON DUPLICATE KEY)
-        // Assumes driver_locations has a UNIQUE KEY on account_id
+        // UPSERT — assumes driver_locations has a UNIQUE KEY on account_id
         $stmt = $pdo->prepare("
-    INSERT INTO driver_locations
-        (account_id, lat, lng, heading, eta_minutes, eta_dist_km, direction, status, updated_at)
-    VALUES
-        (?, ?, ?, ?, ?, ?, ?, ?, NOW())
-    ON DUPLICATE KEY UPDATE
-        lat         = VALUES(lat),
-        lng         = VALUES(lng),
-        heading     = COALESCE(VALUES(heading), heading),
-        eta_minutes = VALUES(eta_minutes),
-        eta_dist_km = VALUES(eta_dist_km),
-        direction   = VALUES(direction),
-        status      = VALUES(status),
-        updated_at  = NOW()
-");
-$stmt->execute([$accountId, $lat, $lng, $heading, $etaMinutes, $etaDistKm, $direction, $status]);
+            INSERT INTO driver_locations
+                (account_id, lat, lng, heading, eta_minutes, eta_dist_km, direction, status, updated_at)
+            VALUES
+                (?, ?, ?, ?, ?, ?, ?, ?, NOW())
+            ON DUPLICATE KEY UPDATE
+                lat         = VALUES(lat),
+                lng         = VALUES(lng),
+                heading     = COALESCE(VALUES(heading), heading),
+                eta_minutes = VALUES(eta_minutes),
+                eta_dist_km = VALUES(eta_dist_km),
+                direction   = VALUES(direction),
+                status      = VALUES(status),
+                updated_at  = NOW()
+        ");
+        $stmt->execute([$accountId, $lat, $lng, $heading, $etaMinutes, $etaDistKm, $direction, $status]);
 
         // Mark the assigned jeepney as 'active' so it passes the commuter map's
         // `j.status != 'offline'` filter.
@@ -237,8 +237,11 @@ $stmt->execute([$accountId, $lat, $lng, $heading, $etaMinutes, $etaDistKm, $dire
 
 // ════════════════════════════════════════════════════════════
 //  POST ?action=update_trip_status
-//  Body (form-encoded): trip_id, status
+//  Body (form-encoded): trip_id (optional, 0 = no trip), status
 //  Valid statuses: on_route, traffic, maintenance, complete
+//
+//  The status is ALWAYS mirrored into driver_locations first, so the
+//  commuter map shows it even when the driver has no trip assigned.
 // ════════════════════════════════════════════════════════════
 function handle_update_trip_status(PDO $pdo): void {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
@@ -250,64 +253,60 @@ function handle_update_trip_status(PDO $pdo): void {
     $tripId    = isset($_POST['trip_id']) ? (int)$_POST['trip_id'] : 0;
     $rawStatus = isset($_POST['status'])  ? trim((string)$_POST['status']) : '';
 
-    // Map driver UI statuses → DB trip statuses
-    // on_route / traffic / maintenance → 'active'  (trip is ongoing)
-    // complete                          → 'completed'
     $ALLOWED = ['on_route', 'traffic', 'maintenance', 'complete'];
-    if (!$tripId || !in_array($rawStatus, $ALLOWED)) {
+    if (!in_array($rawStatus, $ALLOWED, true)) {
         echo json_encode(['ok' => false, 'message' => 'Invalid parameters']);
         return;
     }
 
-    $dbStatus = ($rawStatus === 'complete') ? 'completed' : 'active';
+    // on_route / traffic / maintenance → trip 'active'; complete → 'completed'
+    $dbStatus  = ($rawStatus === 'complete') ? 'completed' : 'active';
     $accountId = (int) $_SESSION['account_id'];
 
     try {
-        // Verify the trip belongs to this driver's jeepney
-        $checkStmt = $pdo->prepare("
-            SELECT t.id, dp.id AS driver_id
-            FROM   trips          t
-            JOIN   driver_jeepney dj ON dj.jeepney_id = t.jeepney_id
-            JOIN   driver_profiles dp ON dp.id = dj.driver_id
-            WHERE  t.id        = ?
-              AND  dp.account_id = ?
-            LIMIT  1
-        ");
-        $checkStmt->execute([$tripId, $accountId]);
-        $check = $checkStmt->fetch();
-        if (!$check) {
-            echo json_encode(['ok' => false, 'message' => 'Trip not found or access denied']);
-            return;
-        }
-
-        // Update status
-$stmt = $pdo->prepare("
-    UPDATE trips
-    SET    status       = ?,
-           driver_id    = COALESCE(driver_id, ?),
-           started_at   = COALESCE(started_at, NOW()),
-           completed_at = IF(? = 'completed', COALESCE(completed_at, NOW()), completed_at)
-    WHERE  id     = ?
-      AND  status NOT IN ('cancelled')
-");
-$stmt->execute([$dbStatus, $check['driver_id'], $dbStatus, $tripId]);
-
-        // Mirror the driver-facing status (on_route/traffic/maintenance/complete)
-        // directly into driver_locations so the commuter map always shows the right colour
-        // even when there's no trip row or the trip hasn't started yet.
+        // 1. ALWAYS mirror the driver-facing status for the commuter map
         $pdo->prepare("
             UPDATE driver_locations
-            SET    status = ?
+            SET    status = ?, updated_at = NOW()
             WHERE  account_id = ?
         ")->execute([$rawStatus, $accountId]);
 
-        // If completing, also mark driver as available
+        // 2. Update the trip itself, only if the driver has one
+        if ($tripId) {
+            $checkStmt = $pdo->prepare("
+                SELECT t.id, dp.id AS driver_id
+                FROM   trips           t
+                JOIN   driver_jeepney  dj ON dj.jeepney_id = t.jeepney_id
+                JOIN   driver_profiles dp ON dp.id = dj.driver_id
+                WHERE  t.id          = ?
+                  AND  dp.account_id = ?
+                LIMIT  1
+            ");
+            $checkStmt->execute([$tripId, $accountId]);
+            $check = $checkStmt->fetch();
+
+            if (!$check) {
+                echo json_encode(['ok' => false, 'message' => 'Trip not found or access denied']);
+                return;
+            }
+
+            $pdo->prepare("
+                UPDATE trips
+                SET    status       = ?,
+                       driver_id    = COALESCE(driver_id, ?),
+                       started_at   = COALESCE(started_at, NOW()),
+                       completed_at = IF(? = 'completed', COALESCE(completed_at, NOW()), completed_at)
+                WHERE  id     = ?
+                  AND  status NOT IN ('cancelled')
+            ")->execute([$dbStatus, $check['driver_id'], $dbStatus, $tripId]);
+        }
+
+        // 3. If completing, mark the driver as available again
         if ($dbStatus === 'completed') {
             $pdo->prepare("
-                UPDATE driver_profiles dp
-                JOIN   accounts a ON a.id = dp.account_id
-                SET    dp.is_available = 1
-                WHERE  a.id = ?
+                UPDATE driver_profiles
+                SET    is_available = 1
+                WHERE  account_id = ?
             ")->execute([$accountId]);
         }
 

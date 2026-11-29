@@ -682,15 +682,12 @@ map.on('load', () => {
       source: 'driver-vehicle-source',
 layout: {
   'icon-image': 'driver-bus',
-'icon-size': ['interpolate', ['linear'], ['zoom'],
-  10, 0.04,
-  14, 0.10,
-  17, 0.20,
-  19, 0.36
-],
+  'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.04, 14, 0.10, 17, 0.20, 19, 0.36],
+  'icon-anchor': 'center',
+  'icon-offset': [0, 60],
   'icon-allow-overlap': true,
   'icon-ignore-placement': true,
-  'icon-rotation-alignment': 'viewport',   // <-- was 'map'
+  'icon-rotation-alignment': 'viewport',
   'icon-pitch-alignment': 'viewport'
 }
     });
@@ -1052,6 +1049,7 @@ async function uploadCoords(lat, lng) {
 function startGps() {
   if (!navigator.geolocation) { setGpsUI('err'); showToast('Geolocation not supported.'); return; }
   gpsOn = true;
+   if (currentTripStatus === 'complete') { currentTripStatus = 'on_route'; highlightStatusBtn('on_route'); updatePulse('on_route'); pushTripStatus('on_route'); }
   watchId = navigator.geolocation.watchPosition(
     pos => {
       // BUG FIX: always store as parsed floats
@@ -1124,11 +1122,10 @@ function highlightStatusBtn(status) {
 }
 
 async function pushTripStatus(status) {
-  if (!currentTripId) return;
   try {
     const res  = await fetch('api.php?action=update_trip_status', {
       method: 'POST',
-      body: new URLSearchParams({ trip_id: currentTripId, status })
+      body: new URLSearchParams({ trip_id: currentTripId || 0, status })
     });
     const data = await res.json();
     if (!data.ok) showToast(data.message || 'Failed to update status.');
@@ -1156,11 +1153,11 @@ function setTripStatus(status, e) {
   showToast('Status: ' + STATUS_LABELS[status], 'info');
 }
 
-function completeTrip() {
+async function completeTrip() {
   currentTripStatus = 'complete';
   highlightStatusBtn('complete');
   updatePulse('complete');
-  pushTripStatus('complete');
+  await pushTripStatus('complete');
   stopGps();
   showToast('Trip marked as completed.', 'success');
   setTimeout(loadDriverData, 1500);
