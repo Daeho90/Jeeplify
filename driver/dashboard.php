@@ -639,7 +639,7 @@ const map = tt.map({
 // No tt.NavigationControl added — matches the zoomControl:false setup above.
 
 /* ── Driver vehicle: drawn ON the map, flat on the road (Grab style) ── */
-const ICON_SRC = 'bus_nw.png';
+const ICON_SRC = 'bus_top.png';   // top-down art, nose pointing UP
 
 const _vehicleFeature = {
   type: 'Feature',
@@ -666,6 +666,10 @@ const driverMarker = {
   }
 };
 
+// Degrees to rotate the artwork so its nose points UP the screen.
+// 0 for bus_top.png. (The old bus_nw.png would need about 45.)
+const BUS_HEADING_OFFSET = 0;
+
 map.on('load', () => {
   const img = new Image();
   img.onload = () => {
@@ -676,21 +680,36 @@ map.on('load', () => {
     map.addImage('driver-bus', ctx.getImageData(0, 0, c.width, c.height));
 
     map.addSource('driver-vehicle-source', { type: 'geojson', data: _vehicleFeature });
-    map.addLayer({
-      id: 'driver-vehicle',
-      type: 'symbol',
-      source: 'driver-vehicle-source',
-layout: {
-  'icon-image': 'driver-bus',
-  'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.04, 14, 0.10, 17, 0.20, 19, 0.36],
-  'icon-anchor': 'center',
-  'icon-offset': [0, 60],
-  'icon-allow-overlap': true,
-  'icon-ignore-placement': true,
-  'icon-rotation-alignment': 'viewport',
-  'icon-pitch-alignment': 'viewport'
-}
-    });
+map.addLayer({
+    id: 'driver-vehicle',
+    type: 'symbol',
+    source: 'driver-vehicle-source',
+
+    layout: {
+        'icon-image': 'driver-bus',
+
+        'icon-size': [
+            'interpolate',
+            ['linear'],
+            ['zoom'],
+            10, 0.04,
+            14, 0.10,
+            17, 0.20,
+            19, 0.36
+        ],
+
+        'icon-anchor': 'center',
+
+        // Grab style: the map rotates, the bus always points up the screen
+        'icon-rotate': BUS_HEADING_OFFSET,
+
+        'icon-allow-overlap': true,
+        'icon-ignore-placement': true,
+
+        'icon-rotation-alignment': 'viewport',
+        'icon-pitch-alignment': 'viewport'
+    }
+});
   };
   img.src = ICON_SRC;
 });
@@ -747,6 +766,7 @@ map.on('load', () => {
 let _animFrame  = null;
 let _currentPos = [DEFAULT[0], DEFAULT[1]]; // always numbers
 let _lastHeading = null;   
+let _hasFix = false;
 function smoothMoveTo(rawLat, rawLng) {
   const lat = parseFloat(rawLat);
   const lng = parseFloat(rawLng);
@@ -755,18 +775,27 @@ function smoothMoveTo(rawLat, rawLng) {
     return;
   }
 
-  // Rotate the whole camera to face the direction of travel (Waze/Google
-  // Maps nav-mode style). Only rotate if we've moved a meaningful distance,
-  // so GPS jitter at a standstill doesn't spin the map randomly.
-const movedDist = haversine(_currentPos, [lat, lng]);
-if (movedDist > 0.003) { // ~3 meters
-  const heading = bearingBetween(_currentPos[0], _currentPos[1], lat, lng);
-  _lastHeading = heading;
-  driverMarker.setRotation(heading);
-  map.easeTo({ center: [lng, lat], bearing: heading, pitch: 40, duration: 900 });
-} else {
-  map.easeTo({ center: [lng, lat], duration: 900 });
-}
+  // First GPS fix: snap to it, so we never compute a bogus heading
+  // from the default start position.
+  if (!_hasFix) {
+    _hasFix = true;
+    _currentPos = [lat, lng];
+    driverMarker.setLngLat([lng, lat]);
+    map.jumpTo({ center: [lng, lat], zoom: 17, pitch: 40 });
+    return;
+  }
+
+  // Grab / Waze style: the bus stays pointing up the screen and the whole
+  // map rotates to the direction of travel. Ignore tiny moves (~3 m) so GPS
+  // jitter at a standstill doesn't spin the map.
+  const movedDist = haversine(_currentPos, [lat, lng]);
+  if (movedDist > 0.003) {
+    const heading = bearingBetween(_currentPos[0], _currentPos[1], lat, lng);
+    _lastHeading = heading;   // still uploaded so commuters see the real heading
+    map.easeTo({ center: [lng, lat], bearing: heading, pitch: 40, duration: 900 });
+  } else {
+    map.easeTo({ center: [lng, lat], duration: 900 });
+  }
 
   const start     = [_currentPos[0], _currentPos[1]];
   const end       = [lat, lng];
@@ -781,7 +810,7 @@ if (movedDist > 0.003) { // ~3 meters
     const curLat = start[0] + (end[0] - start[0]) * ease;
     const curLng = start[1] + (end[1] - start[1]) * ease;
     driverMarker.setLngLat([curLng, curLat]);
-    _currentPos = [curLat, curLng];   // FIX: update every frame, not just on completion
+    _currentPos = [curLat, curLng];
     if (t < 1) {
       _animFrame = requestAnimationFrame(step);
     } else {
@@ -1079,6 +1108,7 @@ function stopGps() {
   gpsTimer = null;
   pending  = null;
   gpsOn    = false;
+  _hasFix  = false;
   setGpsUI('off');
   resetETA();
 }
