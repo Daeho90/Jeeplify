@@ -643,7 +643,7 @@ const ICON_SRC = 'bus_top.png';   // top-down art, nose pointing UP
 
 const _vehicleFeature = {
   type: 'Feature',
-  properties: { bearing: 0 },
+  properties: { bearing: 0, state: 'on_route' },
   geometry: { type: 'Point', coordinates: [DEFAULT[1], DEFAULT[0]] }
 };
 
@@ -680,6 +680,33 @@ map.on('load', () => {
     map.addImage('driver-bus', ctx.getImageData(0, 0, c.width, c.height));
 
     map.addSource('driver-vehicle-source', { type: 'geojson', data: _vehicleFeature });
+// Status ring under the bus: same colours commuters see on their map
+    map.addLayer({
+        id: 'driver-glow',
+        type: 'circle',
+        source: 'driver-vehicle-source',
+        paint: {
+            'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 5, 14, 14, 17, 27, 19, 52],
+            'circle-color': ['match', ['get', 'state'],
+                'traffic', '#f59e0b',
+                'maintenance', '#f97316',
+                'complete', '#6b7280',
+                'idle', '#93c5fd',
+                '#10b981'],
+            'circle-opacity': 0.40,
+            'circle-blur': 0.5,
+            'circle-stroke-width': 2,
+            'circle-stroke-color': ['match', ['get', 'state'],
+                'traffic', '#f59e0b',
+                'maintenance', '#f97316',
+                'complete', '#6b7280',
+                'idle', '#93c5fd',
+                '#10b981'],
+            'circle-stroke-opacity': 0.55,
+            'circle-pitch-alignment': 'map'
+        }
+    });
+
 map.addLayer({
     id: 'driver-vehicle',
     type: 'symbol',
@@ -692,10 +719,10 @@ map.addLayer({
             'interpolate',
             ['linear'],
             ['zoom'],
-            10, 0.04,
-            14, 0.10,
-            17, 0.20,
-            19, 0.36
+            10, 0.06,
+            14, 0.15,
+            17, 0.30,
+            19, 0.54
         ],
 
         'icon-anchor': 'center',
@@ -822,6 +849,8 @@ function smoothMoveTo(rawLat, rawLng) {
 
 /* ── Pulse colour by status ── */
 function updatePulse(status) {
+  _vehicleFeature.properties.state = status || 'on_route';
+  _pushVehicle();
   const colours = {
     on_route:    '#22c55e',
     traffic:     '#f97316',
