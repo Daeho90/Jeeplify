@@ -794,6 +794,38 @@ let _animFrame  = null;
 let _currentPos = [DEFAULT[0], DEFAULT[1]]; // always numbers
 let _lastHeading = null;   
 let _hasFix = false;
+let _lastFix = null, _lastFixTime = 0, _hdgAnchor = null;
+let _tweenFrom = null, _tweenTo = null, _tweenStart = 0, _tweenDur = 1000;
+let _camBearing = 0, _targetBearing = 0, _lastFrame = 0;
+
+const _angleDiff = (a, b) => ((b - a + 540) % 360) - 180;   // shortest signed turn a -> b
+
+// One loop moves the bus AND the camera together, every frame.
+// Constant speed between GPS fixes (no ease-in/out), so there is no stop-and-go.
+function _driveFrame(now) {
+  const dt = Math.min(now - (_lastFrame || now), 100);
+  _lastFrame = now;
+
+  const t   = Math.min((now - _tweenStart) / _tweenDur, 1);
+  const lat = _tweenFrom[0] + (_tweenTo[0] - _tweenFrom[0]) * t;
+  const lng = _tweenFrom[1] + (_tweenTo[1] - _tweenFrom[1]) * t;
+  _currentPos = [lat, lng];
+  driverMarker.setLngLat([lng, lat]);
+
+  // turn the map smoothly toward the direction of travel
+  const diff = _angleDiff(_camBearing, _targetBearing);
+  _camBearing = (_camBearing + diff * (1 - Math.exp(-dt / 350)) + 360) % 360;
+
+  map.jumpTo({ center: [lng, lat], bearing: _camBearing, pitch: 40 });
+
+  if (t < 1 || Math.abs(diff) > 0.2) {
+    _animFrame = requestAnimationFrame(_driveFrame);
+  } else {
+    _animFrame = null;
+    _lastFrame = 0;
+  }
+}
+
 function smoothMoveTo(rawLat, rawLng) {
   const lat = parseFloat(rawLat);
   const lng = parseFloat(rawLng);
@@ -801,50 +833,43 @@ function smoothMoveTo(rawLat, rawLng) {
     console.warn('smoothMoveTo: invalid coords', rawLat, rawLng);
     return;
   }
+  const now = performance.now();
 
   // First GPS fix: snap to it, so we never compute a bogus heading
   // from the default start position.
   if (!_hasFix) {
     _hasFix = true;
+    _lastFix = _hdgAnchor = [lat, lng];
+    _lastFixTime = now;
     _currentPos = [lat, lng];
+    _tweenFrom = _tweenTo = [lat, lng];
+    _tweenStart = now; _tweenDur = 1000;
+    _camBearing = _targetBearing = map.getBearing();
     driverMarker.setLngLat([lng, lat]);
-    map.jumpTo({ center: [lng, lat], zoom: 17, pitch: 40 });
+    map.jumpTo({ center: [lng, lat], zoom: 17, pitch: 40, bearing: _camBearing });
     return;
   }
 
-  // Grab / Waze style: the bus stays pointing up the screen and the whole
-  // map rotates to the direction of travel. Ignore tiny moves (~3 m) so GPS
-  // jitter at a standstill doesn't spin the map.
-  const movedDist = haversine(_currentPos, [lat, lng]);
-  if (movedDist > 0.003) {
-    const heading = bearingBetween(_currentPos[0], _currentPos[1], lat, lng);
-    _lastHeading = heading;   // still uploaded so commuters see the real heading
-    map.easeTo({ center: [lng, lat], bearing: heading, pitch: 40, duration: 900 });
-  } else {
-    map.easeTo({ center: [lng, lat], duration: 900 });
+  // Heading: measured from an anchor point, only once we have moved ~4 m,
+  // so GPS jitter at a standstill (or a slow walk) can't spin the map.
+  if (haversine(_hdgAnchor, [lat, lng]) > 0.004) {
+    const heading = bearingBetween(_hdgAnchor[0], _hdgAnchor[1], lat, lng);
+    _lastHeading = heading;      // still uploaded so commuters see the real heading
+    _targetBearing = heading;
+    _hdgAnchor = [lat, lng];
   }
 
-  const start     = [_currentPos[0], _currentPos[1]];
-  const end       = [lat, lng];
-  const duration  = 1000;
-  const startTime = performance.now();
+  // Glide from where the bus is drawn right now to the new fix, taking as long
+  // as the fixes really arrive apart, so it never stops and waits for the next one.
+  const gap = now - _lastFixTime;
+  _tweenDur   = Math.min(Math.max(gap * 1.05, 400), 3000);
+  _tweenFrom  = [_currentPos[0], _currentPos[1]];
+  _tweenTo    = [lat, lng];
+  _tweenStart = now;
+  _lastFix = [lat, lng];
+  _lastFixTime = now;
 
-  if (_animFrame) cancelAnimationFrame(_animFrame);
-
-  function step(now) {
-    const t    = Math.min((now - startTime) / duration, 1);
-    const ease = t < .5 ? 2*t*t : -1+(4-2*t)*t;
-    const curLat = start[0] + (end[0] - start[0]) * ease;
-    const curLng = start[1] + (end[1] - start[1]) * ease;
-    driverMarker.setLngLat([curLng, curLat]);
-    _currentPos = [curLat, curLng];
-    if (t < 1) {
-      _animFrame = requestAnimationFrame(step);
-    } else {
-      _animFrame = null;
-    }
-  }
-  _animFrame = requestAnimationFrame(step);
+  if (!_animFrame) { _lastFrame = 0; _animFrame = requestAnimationFrame(_driveFrame); }
 }
 
 /* ── Pulse colour by status ── */
@@ -1138,6 +1163,7 @@ function stopGps() {
   pending  = null;
   gpsOn    = false;
   _hasFix  = false;
+  if (_animFrame) { cancelAnimationFrame(_animFrame); _animFrame = null; }
   setGpsUI('off');
   resetETA();
 }

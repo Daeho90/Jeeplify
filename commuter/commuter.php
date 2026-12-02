@@ -1352,8 +1352,8 @@ function _jeepSprite(heading) {
 
 // ── glide each bus from where it is now to its newest position ──
 function _fleetCurrent(f, now) {
-  const k = Math.min((now - f.t0) / TWEEN_MS, 1);
-  const e = k < .5 ? 2 * k * k : -1 + (4 - 2 * k) * k;
+  const k = Math.min((now - f.t0) / (f.dur || TWEEN_MS), 1);
+  const e = k;   // linear: constant speed between updates (ease-in/out made the bus slow down and speed up on every poll)
   return {
     lng: f.from.lng + (f.to.lng - f.from.lng) * e,
     lat: f.from.lat + (f.to.lat - f.from.lat) * e,
@@ -1396,9 +1396,11 @@ function _fleetUpdate(d, lat, lng, now) {
     return;
   }
   const cur = _fleetCurrent(prev, now);
+  const gap = now - prev.t0;   // how long the last update really took to arrive
   prev.from  = { lng: cur.lng, lat: cur.lat, heading: cur.heading };
   prev.to    = { lng, lat, heading: target === null ? cur.heading : _unwrap(cur.heading, target) };
   prev.t0    = now;
+  prev.dur   = Math.min(Math.max(gap, 2000), 5000);   // glide for as long as updates are really apart, so the bus never waits
   prev.state = state;
 }
 
