@@ -1373,7 +1373,11 @@ function _fleetRender(now) {
     if (!c.done) animating = true;
     features.push({
       type: 'Feature',
-      properties: { id: +id, state: f.state, img: _jeepSprite(c.heading) },
+      properties: {
+  id: +id, state: f.state, img: _jeepSprite(c.heading),
+  // difference between the real heading and the picture's direction (-45 to +45)
+  rot: ((((c.heading - map.getBearing()) % 90) + 90) % 90) - 45
+},
       geometry: { type: 'Point', coordinates: [c.lng, c.lat] }
     });
     if (_openPopup && String(_openPopupId) === id) _openPopup.setLngLat([c.lng, c.lat]);
@@ -1438,6 +1442,7 @@ function _jeepInitLayers() {
       id: 'jeep-icons', type: 'symbol', source: 'jeep-source',
       layout: {
         'icon-image': ['get', 'img'],
+        'icon-rotate': ['get', 'rot'],
         'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.05, 13, 0.09, 15, 0.15, 17, 0.22, 19, 0.4],
         'icon-rotation-alignment': 'viewport',
         'icon-pitch-alignment': 'viewport',
