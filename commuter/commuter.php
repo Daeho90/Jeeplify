@@ -1299,8 +1299,8 @@ function buildPopup(d) {
 /* ══════════════════════════════════════════════
    LIVE FLEET — one map layer, fast polling, smooth gliding, 3D bus sprites
 ══════════════════════════════════════════════ */
-const POLL_MS  = 3000;   // ask the server every 3 s
-const TWEEN_MS = 3200;   // glide a bit longer than the gap so motion never stops
+const POLL_MS  = 2000;   // ask the server every 2 s
+const TWEEN_MS = 2200;   // glide a bit longer than the gap so motion never stops
 
 const jeepData  = {};    // account_id -> latest server row
 const jeepFleet = {};    // account_id -> animation state
@@ -1343,11 +1343,9 @@ function nightify(imgData) {
   return imgData;
 }
 
-// which of the 4 bus pictures to show, based on the heading as seen on screen
-function _jeepSprite(heading) {
-  const h = (((heading - map.getBearing()) % 360) + 360) % 360;
-  const dir = h < 90 ? 'ne' : h < 180 ? 'se' : h < 270 ? 'sw' : 'nw';
-  return 'bus-' + dir + (_jeepNight ? '-night' : '');
+// one top-down bus picture, rotated smoothly to the heading (same as the driver map)
+function _jeepSprite() {
+  return 'bus-top' + (_jeepNight ? '-night' : '');
 }
 
 // ── glide each bus from where it is now to its newest position ──
@@ -1373,11 +1371,7 @@ function _fleetRender(now) {
     if (!c.done) animating = true;
     features.push({
       type: 'Feature',
-      properties: {
-  id: +id, state: f.state, img: _jeepSprite(c.heading),
-  // difference between the real heading and the picture's direction (-45 to +45)
-  rot: ((((c.heading - map.getBearing()) % 90) + 90) % 90) - 45
-},
+      properties: { id: +id, state: f.state, img: _jeepSprite(), hdg: ((c.heading % 360) + 360) % 360 },
       geometry: { type: 'Point', coordinates: [c.lng, c.lat] }
     });
     if (_openPopup && String(_openPopupId) === id) _openPopup.setLngLat([c.lng, c.lat]);
@@ -1404,37 +1398,38 @@ function _fleetUpdate(d, lat, lng, now) {
   prev.from  = { lng: cur.lng, lat: cur.lat, heading: cur.heading };
   prev.to    = { lng, lat, heading: target === null ? cur.heading : _unwrap(cur.heading, target) };
   prev.t0    = now;
-  prev.dur   = Math.min(Math.max(gap, 2000), 5000);   // glide for as long as updates are really apart, so the bus never waits
+  prev.dur   = Math.min(Math.max(gap, 800), 5000);   // glide for as long as updates are really apart, so the bus never waits
   prev.state = state;
 }
 
 // ── layers (created once the map has loaded) ──
 function _jeepInitLayers() {
-  const dirs = ['ne', 'se', 'sw', 'nw'];
-  Promise.all(dirs.map(k => new Promise(res => {
+  new Promise(res => {
     const img = new Image();
     img.onload = () => {
       const c = document.createElement('canvas');
       c.width = img.width; c.height = img.height;
       const ctx = c.getContext('2d');
       ctx.drawImage(img, 0, 0);
-      map.addImage('bus-' + k, ctx.getImageData(0, 0, c.width, c.height));
-      map.addImage('bus-' + k + '-night', nightify(ctx.getImageData(0, 0, c.width, c.height)));
+      map.addImage('bus-top', ctx.getImageData(0, 0, c.width, c.height));
+      map.addImage('bus-top-night', nightify(ctx.getImageData(0, 0, c.width, c.height)));
       res();
     };
-    img.onerror = () => { console.warn('Missing bus sprite: bus_' + k + '.png'); res(); };
-    img.src = 'bus_' + k + '.png';
-  }))).then(() => {
+    img.onerror = () => { console.warn('Missing bus sprite: bus_top.png'); res(); };
+    img.src = 'bus_top.png';
+  }).then(() => {
     map.addSource('jeep-source', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
 
     map.addLayer({
       id: 'jeep-glow', type: 'circle', source: 'jeep-source',
       paint: {
-        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 3, 13, 6, 15, 11, 17, 20, 19, 40],
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 4, 13, 8, 15, 14, 17, 24, 19, 46],
         'circle-color': JEEP_GLOW,
         'circle-opacity': 0.35,
         'circle-blur': 0.5,
-        'circle-translate': [0, 6],
+        'circle-stroke-width': 1.5,
+        'circle-stroke-color': JEEP_GLOW,
+        'circle-stroke-opacity': 0.5,
         'circle-pitch-alignment': 'map'
       }
     });
@@ -1442,9 +1437,9 @@ function _jeepInitLayers() {
       id: 'jeep-icons', type: 'symbol', source: 'jeep-source',
       layout: {
         'icon-image': ['get', 'img'],
-        'icon-rotate': ['get', 'rot'],
-        'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.05, 13, 0.09, 15, 0.15, 17, 0.22, 19, 0.4],
-        'icon-rotation-alignment': 'viewport',
+        'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.05, 13, 0.09, 15, 0.17, 17, 0.28, 19, 0.5],
+        'icon-rotate': ['get', 'hdg'],
+        'icon-rotation-alignment': 'map',
         'icon-pitch-alignment': 'viewport',
         'icon-allow-overlap': true,
         'icon-ignore-placement': true
@@ -1455,7 +1450,6 @@ function _jeepInitLayers() {
     map.on('click', 'jeep-icons', e => openJeepPopup(e.features[0].properties.id));
     map.on('mouseenter', 'jeep-icons', () => { map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', 'jeep-icons', () => { map.getCanvas().style.cursor = ''; });
-    map.on('rotate', _fleetKick);   // re-pick the sprite if the user rotates the map
 
     _jeepReady = true;
     _jeepApplyTheme();
