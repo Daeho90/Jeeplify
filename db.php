@@ -13,7 +13,7 @@ define('DB_NAME', getenv('DB_NAME'));
 define('DB_USER', getenv('DB_USER'));
 define('DB_PASS', getenv('DB_PASS'));
 define('DB_PORT', getenv('DB_PORT'));
-define('DB_SSL_CA', __DIR__ . '/ca.pem');
+define('DB_SSL_CA', getenv('DB_SSL_CA') ?: '/etc/ssl/certs/ca-certificates.crt');
 
 try {
     $pdo = new PDO(
