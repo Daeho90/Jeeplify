@@ -148,6 +148,15 @@ if ($accountId) {
       border-color: rgba(59,130,246,.5);
       box-shadow: 0 0 0 4px rgba(59,130,246,.12), 0 4px 28px rgba(0,0,0,.45);
     }
+    /* traffic light: red → green → yellow */
+    .tl-icon { display: block; }
+    .tl-icon circle { opacity: .2; animation: tl-cycle 3s infinite; }
+    .tl-red    { animation-delay: 0s !important; }
+    .tl-green  { animation-delay: 1s !important; }
+    .tl-yellow { animation-delay: 2s !important; }
+    @keyframes tl-cycle { 0%, 33% { opacity: 1; } 34%, 100% { opacity: .2; } }
+    @media (prefers-reduced-motion: reduce) { .tl-icon circle { animation: none; opacity: 1; } }
+
     .top-icon-btn {
       width: 50px; height: 50px; border-radius: 999px;
       border: 1px solid var(--border2);
@@ -813,7 +822,14 @@ if ($accountId) {
         <span id="themeBtnIcon">🌙</span>
       </button>
       <button class="top-icon-btn" id="trafficBtn" title="Toggle traffic">
-        <span id="trafficBtnIcon">🚦</span>
+        <span id="trafficBtnIcon">
+          <svg class="tl-icon" width="26" height="26" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="7" y="2" width="10" height="20" rx="4" fill="#111827" stroke="#9ca3af" stroke-width="1.2"/>
+            <circle class="tl-red"    cx="12" cy="6.5"  r="2.4" fill="#ef4444"/>
+            <circle class="tl-yellow" cx="12" cy="12"   r="2.4" fill="#facc15"/>
+            <circle class="tl-green"  cx="12" cy="17.5" r="2.4" fill="#22c55e"/>
+          </svg>
+        </span>
       </button>
       <button class="top-icon-btn" id="locateBtn" title="Find nearest jeepney">
         <span id="locateBtnIcon">📍</span>
@@ -1915,6 +1931,10 @@ function _routeRestyle() {
     map.setPaintProperty(RL_LINE,   'line-color', _rlColor(rlHex));
     map.setPaintProperty(RL_CASING, 'line-color', _rlColor('#ffffff'));
   }
+  if (map.getLayer(RD_LINE)) {
+    map.setPaintProperty(RD_LINE,   'line-color', _rlColor(rlHex));
+    map.setPaintProperty(RD_CASING, 'line-color', _rlColor('#ffffff'));
+  }
   if (map.getLayer(WK_LINE)) map.setPaintProperty(WK_LINE, 'line-color', _rlColor('#3b82f6'));
 }
 
@@ -2038,6 +2058,7 @@ async function showRouteLine(routeId, opts = {}) {
 }
 
 function clearRouteLine() {
+  _clearRide();
   [RL_ARROWS, RL_LINE, RL_CASING].forEach(id => { if (map.getLayer(id)) map.removeLayer(id); });
   if (map.getSource(RL_SRC)) map.removeSource(RL_SRC);
   routeEndMarkers.forEach(m => m.remove());
@@ -2069,6 +2090,66 @@ function _nearestOnPath(coords, lat, lng) {
     };
   }
   return best;
+}
+
+/* ── The rider's part of a route: board near them, get off near the destination ── */
+const BOARD_MAX_M = 1000;
+const RD_SRC = 'jl-ride', RD_CASING = 'jl-ride-casing', RD_LINE = 'jl-ride-line';
+const _distM = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * Math.PI / 180), (b[1] - a[1]) * 111320);
+
+// every place the path passes close to a point (a loop can pass the same spot twice)
+function _passes(coords, lat, lng) {
+  const all = [];
+  for (let i = 0; i < coords.length - 1; i++) {
+    const h = _nearestOnPath([coords[i], coords[i + 1]], lat, lng);
+    all.push({ distM: h.distM, idx: i + h.idx, point: h.point });
+  }
+  const limit = Math.min(...all.map(p => p.distM)) + 150;
+  return all.filter((p, i) => p.distM <= limit &&
+    p.distM <= (all[i - 1]?.distM ?? Infinity) && p.distM < (all[i + 1]?.distM ?? Infinity));
+}
+
+// follows the direction of travel; returns null when there is no sensible ride
+function _rideSegment(coords, from, to) {
+  const isLoop = _distM(coords[0], coords[coords.length - 1]) < 300;
+  let best = null;
+  for (const b of _passes(coords, from.lat, from.lng)) {
+    if (b.distM > BOARD_MAX_M) continue;
+    for (const a of _passes(coords, to.lat, to.lng)) {
+      const i = Math.floor(b.idx), j = Math.floor(a.idx);
+      let path;
+      if (b.idx < a.idx)  path = [b.point, ...coords.slice(i + 1, j + 1), a.point];
+      else if (isLoop)    path = [b.point, ...coords.slice(i + 1), ...coords.slice(0, j + 1), a.point];
+      else continue;
+      let ride = 0;
+      for (let k = 1; k < path.length; k++) ride += _distM(path[k - 1], path[k]);
+      const score = ride + 5 * (b.distM + a.distM);      // walking counts more than riding
+      if (!best || score < best.score) best = { board: b, alight: a, path, ride, score };
+    }
+  }
+  return best && best.ride > 100 ? best : null;
+}
+
+function _clearRide() {
+  [RD_LINE, RD_CASING].forEach(id => { if (map.getLayer(id)) map.removeLayer(id); });
+  if (map.getSource(RD_SRC)) map.removeSource(RD_SRC);
+}
+
+// fade the whole route and draw only the ride on top of it
+function _drawRide(path) {
+  _clearRide();
+  map.setPaintProperty(RL_LINE,   'line-opacity', 0.25);
+  map.setPaintProperty(RL_CASING, 'line-opacity', 0.35);
+  routeEndMarkers.forEach(m => m.remove()); routeEndMarkers = [];
+  map.addSource(RD_SRC, { type: 'geojson',
+    data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: path } } });
+  const before = map.getLayer(RL_ARROWS) ? RL_ARROWS : undefined;
+  const W = (a, b, c, d) => ['interpolate', ['linear'], ['zoom'], 11, a, 14, b, 17, c, 19, d];
+  const layout = { 'line-join': 'round', 'line-cap': 'round' };
+  map.addLayer({ id: RD_CASING, type: 'line', source: RD_SRC, layout,
+    paint: { 'line-color': _rlColor('#ffffff'), 'line-width': W(5, 11, 20, 30) } }, before);
+  map.addLayer({ id: RD_LINE, type: 'line', source: RD_SRC, layout,
+    paint: { 'line-color': _rlColor(rlHex), 'line-width': W(3, 7, 14, 22) } }, before);
 }
 
 async function findRoutesNear(lat, lng) {
@@ -2188,21 +2269,30 @@ async function pickTripOption(i) {
   document.getElementById('routeChip').classList.remove('visible');   // the card already names the route
   _jeepSetFilter((o.r.jeepneys || []).map(u => +u.account_id));
 
-  const drop = { lat: o.hit.point[1], lng: o.hit.point[0] };
-  tripMarkers.push(new tt.Marker({ element: _routeEndEl('#f59e0b') }).setLngLat(o.hit.point).addTo(map));
+  const dest = { lat: t.lat, lng: t.lng };
+  const ride = userOrigin ? _rideSegment(o.coords, userOrigin, dest) : null;
+  if (ride) _drawRide(ride.path);             // otherwise the whole line stays bright
+
+  const alight = ride ? ride.alight : o.hit;
+  const board  = ride ? ride.board
+               : userOrigin ? _nearestOnPath(o.coords, userOrigin.lat, userOrigin.lng) : null;
+  const drop = { lat: alight.point[1], lng: alight.point[0] };
+  if (ride) tripMarkers.push(new tt.Marker({ element: _routeEndEl('#10b981') }).setLngLat(board.point).addTo(map));
+  tripMarkers.push(new tt.Marker({ element: _routeEndEl('#f59e0b') }).setLngLat(alight.point).addTo(map));
 
   // shrink the card so the map is visible
-  const m = Math.round(o.hit.distM), walk = Math.max(1, Math.round(m / WALK_M_PER_MIN));
+  const m = Math.round(alight.distM), walk = Math.max(1, Math.round(m / WALK_M_PER_MIN));
   document.getElementById('tripTitle').textContent = o.r.name;
-  document.getElementById('tripSub').textContent = `Get off about ${m} m from ${t.name} · ${walk} min walk`;
+  document.getElementById('tripSub').textContent =
+    (ride ? `Board about ${Math.round(board.distM)} m from you · ` : '') +
+    `Get off about ${m} m from ${t.name} · ${walk} min walk`;
   card.classList.add('compact');
 
-  const walks = [ _walkCoords(drop, { lat: t.lat, lng: t.lng }).catch(() => null) ];
+  const walks = [ _walkCoords(drop, dest).catch(() => null) ];
   const bounds = new tt.LngLatBounds();
-  o.coords.forEach(c => bounds.extend(c));
+  (ride ? ride.path : o.coords).forEach(c => bounds.extend(c));
   bounds.extend([t.lng, t.lat]);
   if (userOrigin) {
-    const board = _nearestOnPath(o.coords, userOrigin.lat, userOrigin.lng);
     if (board.distM > 30) walks.push(_walkCoords(userOrigin, { lat: board.point[1], lng: board.point[0] }).catch(() => null));
     bounds.extend([userOrigin.lng, userOrigin.lat]);
   }
