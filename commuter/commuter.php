@@ -2095,7 +2095,7 @@ function _nearestOnPath(coords, lat, lng) {
 /* ── The rider's part of a route: board near them, get off near the destination ── */
 const BOARD_MAX_M = 1000;
 const RD_SRC = 'jl-ride', RD_CASING = 'jl-ride-casing', RD_LINE = 'jl-ride-line';
-const _distM = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * Math.PI / 180), (b[1] - a[1]) * 111320);
+const _ptDist = (a, b) => Math.hypot((b[0] - a[0]) * 111320 * Math.cos(a[1] * Math.PI / 180), (b[1] - a[1]) * 111320);
 
 // every place the path passes close to a point (a loop can pass the same spot twice)
 function _passes(coords, lat, lng) {
@@ -2111,7 +2111,7 @@ function _passes(coords, lat, lng) {
 
 // follows the direction of travel; returns null when there is no sensible ride
 function _rideSegment(coords, from, to) {
-  const isLoop = _distM(coords[0], coords[coords.length - 1]) < 300;
+  const isLoop = _ptDist(coords[0], coords[coords.length - 1]) < 300;
   let best = null;
   for (const b of _passes(coords, from.lat, from.lng)) {
     if (b.distM > BOARD_MAX_M) continue;
@@ -2122,7 +2122,7 @@ function _rideSegment(coords, from, to) {
       else if (isLoop)    path = [b.point, ...coords.slice(i + 1), ...coords.slice(0, j + 1), a.point];
       else continue;
       let ride = 0;
-      for (let k = 1; k < path.length; k++) ride += _distM(path[k - 1], path[k]);
+      for (let k = 1; k < path.length; k++) ride += _ptDist(path[k - 1], path[k]);
       const score = ride + 5 * (b.distM + a.distM);      // walking counts more than riding
       if (!best || score < best.score) best = { board: b, alight: a, path, ride, score };
     }
