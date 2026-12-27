@@ -1900,6 +1900,7 @@ const RL_SRC = 'jl-route-src', RL_CASING = 'jl-route-casing',
       RL_LINE = 'jl-route-line', RL_ARROWS = 'jl-route-arrows';
 const WK_SRC = 'jl-walk-src', WK_LINE = 'jl-walk-line';
 const RL_COLOR = '#10b981';
+let rlHex = RL_COLOR;                     // colour of the route being shown
 const routeGeomCache = {};
 let activeRouteId = null, routeEndMarkers = [];
 
@@ -1911,7 +1912,7 @@ function _rlColor(hex) {                  // pre-correct colours for the night f
 }
 function _routeRestyle() {
   if (map.getLayer(RL_LINE)) {
-    map.setPaintProperty(RL_LINE,   'line-color', _rlColor(RL_COLOR));
+    map.setPaintProperty(RL_LINE,   'line-color', _rlColor(rlHex));
     map.setPaintProperty(RL_CASING, 'line-color', _rlColor('#ffffff'));
   }
   if (map.getLayer(WK_LINE)) map.setPaintProperty(WK_LINE, 'line-color', _rlColor('#3b82f6'));
@@ -1985,6 +1986,7 @@ async function showRouteLine(routeId, opts = {}) {
   if (!opts.keepSheets) closeSheets();
   if (!opts.force && activeRouteId === r.id) { clearRouteLine(); return; }
   clearRouteLine();
+  rlHex = /^#[0-9a-f]{6}$/i.test(r.colour) ? r.colour : RL_COLOR;
 
   let coords;
   try { coords = await getRouteCoords(r); }
@@ -2007,7 +2009,7 @@ async function showRouteLine(routeId, opts = {}) {
   map.addLayer({
     id: RL_LINE, type: 'line', source: RL_SRC,
     layout: { 'line-join': 'round', 'line-cap': 'round' },
-    paint: { 'line-color': _rlColor(RL_COLOR), 'line-width': W(3, 7, 14, 22), 'line-opacity': 1 }
+    paint: { 'line-color': _rlColor(rlHex), 'line-width': W(3, 7, 14, 22), 'line-opacity': 1 }
   }, before);
   _addRouteArrow();
   map.addLayer({
