@@ -153,29 +153,19 @@ function handle_live_jeepneys(PDO $pdo): void {
                 j.plate_no,
                 j.status            AS jeepney_status,
                 r.name              AS route_name,
-                dp.full_name        AS driver_name,
-                t.status            AS trip_status,
-                DATE_FORMAT(t.departure_time, '%h:%i %p') AS departure_time
+                dp.full_name        AS driver_name
             FROM driver_locations dl
             JOIN driver_profiles  dp ON dp.account_id = dl.account_id
             JOIN driver_jeepney   dj ON dj.driver_id  = dp.id
             JOIN jeepneys          j ON j.id           = dj.jeepney_id
             LEFT JOIN routes       r ON r.id            = j.route_id
-            LEFT JOIN trips        t ON t.id = (
-                SELECT id FROM trips
-                WHERE jeepney_id = j.id
-                  AND status IN ('active','scheduled')
-                  AND DATE(departure_time) = CURDATE()
-                ORDER BY departure_time ASC
-                LIMIT 1
-            )
             WHERE dl.updated_at >= NOW() - INTERVAL 10 MINUTE
               AND j.status != 'offline'
               AND (dl.status IS NULL OR dl.status != 'complete')
             ORDER BY dl.updated_at DESC
         ");
 
-        $rows = $stmt->fetchAll();
+        $rows = attach_today_trips($pdo, $stmt->fetchAll());
 
         foreach ($rows as &$row) {
             $row['lat']         = (float) $row['lat'];
@@ -213,9 +203,7 @@ function handle_routes(PDO $pdo): void {
                 j.status AS jeepney_status,
                 dl.account_id, dl.lat, dl.lng, dl.direction,
                 dl.status AS driver_status, dl.eta_minutes, dl.eta_dist_km,
-                (dl.updated_at < NOW() - INTERVAL 2 MINUTE) AS stale,
-                t.status AS trip_status,
-                DATE_FORMAT(t.departure_time, '%h:%i %p') AS departure_time
+                (dl.updated_at < NOW() - INTERVAL 2 MINUTE) AS stale
             FROM routes r
             LEFT JOIN jeepneys j          ON j.route_id     = r.id
                                           AND j.status      != 'offline'
@@ -224,18 +212,10 @@ function handle_routes(PDO $pdo): void {
             LEFT JOIN driver_locations dl ON dl.account_id  = dp.account_id
                                           AND dl.updated_at >= NOW() - INTERVAL 10 MINUTE
                                           AND (dl.status IS NULL OR dl.status != 'complete')
-            LEFT JOIN trips t ON t.id = (
-                SELECT id FROM trips
-                WHERE jeepney_id = j.id
-                  AND status IN ('active','scheduled')
-                  AND DATE(departure_time) = CURDATE()
-                ORDER BY departure_time ASC
-                LIMIT 1
-            )
             ORDER BY r.name, j.unit_code
         ");
 
-        $rows = $stmt->fetchAll();
+        $rows = attach_today_trips($pdo, $stmt->fetchAll());
 
         $routes = [];
         foreach ($rows as $row) {
@@ -458,4 +438,27 @@ function require_login(): int {
         exit;
     }
     return (int) $accountId;
+}
+
+// TiDB does not allow a subquery inside JOIN ... ON, so today's trips are fetched separately.
+function attach_today_trips(PDO $pdo, array $rows): array {
+    $trips = [];
+    $q = $pdo->query("
+        SELECT jeepney_id, status,
+               DATE_FORMAT(departure_time, '%h:%i %p') AS departure_label
+        FROM trips
+        WHERE status IN ('active','scheduled')
+          AND DATE(departure_time) = CURDATE()
+        ORDER BY departure_time ASC
+    ");
+    foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $t) {
+        $trips[$t['jeepney_id']] ??= $t;          // earliest trip per jeepney
+    }
+    foreach ($rows as &$row) {
+        $t = $trips[$row['jeepney_id'] ?? 0] ?? null;
+        $row['trip_status']    = $t['status'] ?? null;
+        $row['departure_time'] = $t['departure_label'] ?? null;
+    }
+    unset($row);
+    return $rows;
 }
