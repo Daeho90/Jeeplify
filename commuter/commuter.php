@@ -157,6 +157,15 @@ if ($accountId) {
     @keyframes tl-cycle { 0%, 33% { opacity: 1; } 34%, 100% { opacity: .2; } }
     @media (prefers-reduced-motion: reduce) { .tl-icon circle { animation: none; opacity: 1; } }
 
+    /* theme and location icons */
+    #themeBtnIcon svg, #locateBtnIcon svg { display: block; }
+    #themeBtnIcon { color: #ffb95f; }
+    #locateBtnIcon { color: #ffb3af; }
+    #themeBtn .ic-moon, #themeBtn.is-dark .ic-sun { display: none; }
+    #themeBtn.is-dark .ic-moon { display: block; }
+    #locateBtn.is-busy svg { animation: ic-busy .9s ease-in-out infinite alternate; }
+    @keyframes ic-busy { to { opacity: .3; transform: scale(.8); } }
+
     .top-icon-btn {
       width: 50px; height: 50px; border-radius: 999px;
       border: 1px solid var(--border2);
@@ -819,7 +828,11 @@ if ($accountId) {
         <div class="search-results" id="searchResults"></div>
       </div>
       <button class="top-icon-btn" id="themeBtn" title="Toggle map theme">
-        <span id="themeBtnIcon">🌙</span>
+        <span id="themeBtnIcon">
+          <!-- Material Symbols (Apache 2.0) -->
+          <svg class="ic-moon" width="24" height="24" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M480-120q-150 0-255-105T120-480q0-150 105-255t255-105q8 0 17 .5t23 1.5q-36 32-56 79t-20 99q0 90 63 153t153 63q52 0 99-18.5t79-51.5q1 12 1.5 19.5t.5 14.5q0 150-105 255T480-120Z"/></svg>
+          <svg class="ic-sun" width="24" height="24" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M338.5-338.5Q280-397 280-480t58.5-141.5Q397-680 480-680t141.5 58.5Q680-563 680-480t-58.5 141.5Q563-280 480-280t-141.5-58.5ZM200-450H40v-60h160v60Zm720 0H760v-60h160v60ZM450-760v-160h60v160h-60Zm0 720v-160h60v160h-60ZM262-658l-100-97 43-44 96 100-39 41Zm494 496-98-100 41-41 99 98-42 43Zm-99-537 98-99 44 42-99 98-43-41ZM162-205l99-98 42 42-98 99-43-43Z"/></svg>
+        </span>
       </button>
       <button class="top-icon-btn" id="trafficBtn" title="Toggle traffic">
         <span id="trafficBtnIcon">
@@ -832,7 +845,9 @@ if ($accountId) {
         </span>
       </button>
       <button class="top-icon-btn" id="locateBtn" title="Find nearest jeepney">
-        <span id="locateBtnIcon">📍</span>
+        <span id="locateBtnIcon">
+          <svg class="ic-pin" width="24" height="24" viewBox="0 -960 960 960" fill="currentColor" aria-hidden="true"><path d="M529.5-510.59q20.5-20.59 20.5-49.5t-20.59-49.41q-20.59-20.5-49.5-20.5t-49.41 20.59q-20.5 20.59-20.5 49.5t20.59 49.41q20.59 20.5 49.5 20.5t49.41-20.59ZM480-80Q319-217 239.5-334.5T160-552q0-150 96.5-239T480-880q127 0 223.5 89T800-552q0 100-79.5 217.5T480-80Z"/></svg>
+        </span>
       </button>
     </div>
 
@@ -934,7 +949,6 @@ const MAP_THEMES = {
   dusk:  { filterClass: 'jl-filter-dim',    icon:'🌇', label:'dusk'  },
   night: { filterClass: 'jl-filter-invert', icon:'🌙', label:'night' }
 };
-const THEME_ORDER = ['night','dawn','day','dusk'];
 function getThemeByHour(h) {
   if (h >= 5  && h < 7)  return MAP_THEMES.dawn;
   if (h >= 7  && h < 17) return MAP_THEMES.day;
@@ -955,22 +969,22 @@ function applyTheme(theme) {
   const mapEl = document.getElementById('map');
   mapEl.classList.remove('jl-filter-invert', 'jl-filter-dim');
   if (theme.filterClass) mapEl.classList.add(theme.filterClass);
-  document.getElementById('themeBtnIcon').textContent = theme.icon;
+  document.getElementById('themeBtn').classList.toggle('is-dark', theme.label === 'night');
   _jeepApplyTheme();
 }
 const initTheme = getThemeByHour(new Date().getHours());
-let currentThemeIdx = THEME_ORDER.indexOf(initTheme.label);
-if (currentThemeIdx < 0) currentThemeIdx = 0;
-map.on('load', () => applyTheme(initTheme));
+let currentTheme = initTheme;
+let lastAutoTheme = initTheme;
+map.on('load', () => applyTheme(currentTheme));
 setTimeout(() => map.resize(), 300);
 document.getElementById('themeBtn').addEventListener('click', () => {
-  currentThemeIdx = (currentThemeIdx + 1) % THEME_ORDER.length;
-  applyTheme(MAP_THEMES[THEME_ORDER[currentThemeIdx]]);
+  currentTheme = currentTheme.label === 'night' ? MAP_THEMES.day : MAP_THEMES.night;
+  applyTheme(currentTheme);
 });
+// follow the clock only when the time of day changes, so a manual choice is kept
 setInterval(() => {
   const auto = getThemeByHour(new Date().getHours());
-  const idx  = THEME_ORDER.indexOf(auto.label);
-  if (idx !== currentThemeIdx) { currentThemeIdx = idx; applyTheme(auto); }
+  if (auto !== lastAutoTheme) { lastAutoTheme = currentTheme = auto; applyTheme(auto); }
 }, 60000);
 
 /* ── TRAFFIC LAYER (TomTom SDK native traffic, not a manual tile URL) ── */
@@ -1563,23 +1577,15 @@ function makeUserEl(mode) {
     style.textContent = `@keyframes userPulse { 0%{transform:scale(1);opacity:.55} 70%{transform:scale(2.2);opacity:0} 100%{transform:scale(2.2);opacity:0} }`;
     document.head.appendChild(style);
   }
-  const isCar   = mode === 'car';
-  const bg      = isCar ? '#f59e0b' : '#3b82f6';
-  const glow    = isCar ? 'rgba(245,158,11,.55)' : 'rgba(59,130,246,.55)';
-  const iconSrc = isCar
-    ? window.location.origin + '/commuter/car.png'
-    : window.location.origin + '/commuter/people.png';
-
+  // green dot with a soft halo
   const el = document.createElement('div');
-  el.style.cssText = 'position:relative;width:36px;height:36px;';
+  el.style.cssText = 'position:relative;width:44px;height:44px;';
   el.innerHTML = `
-    <span style="position:absolute;top:50%;left:50%;width:34px;height:34px;margin-top:-17px;margin-left:-17px;
-                 border-radius:50%;background:${glow};opacity:.55;animation:userPulse 2s ease-out infinite;pointer-events:none;"></span>
-    <div style="position:relative;width:34px;height:34px;border-radius:50%;background:${bg};
-                border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.4);
-                display:flex;align-items:center;justify-content:center;overflow:hidden;">
-      <img src="${iconSrc}" width="20" height="20" style="object-fit:contain;display:block;">
-    </div>`;
+    <span style="position:absolute;inset:0;border-radius:50%;background:rgba(16,185,129,.25);
+                 animation:userPulse 2s ease-out infinite;pointer-events:none;"></span>
+    <span style="position:absolute;inset:0;border-radius:50%;background:rgba(16,185,129,.2);"></span>
+    <span style="position:absolute;top:11px;left:11px;width:22px;height:22px;box-sizing:border-box;border-radius:50%;
+                 background:#10b981;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.4);"></span>`;
   return el;
 }
 
@@ -1598,14 +1604,14 @@ function findNearestJeepney(lat, lng) {
 // GPS button
 document.getElementById('locateBtn').addEventListener('click', () => {
   if (!navigator.geolocation) { alert('GPS not available on this device.'); return; }
-  document.getElementById('locateBtnIcon').textContent = '⏳';
+  document.getElementById('locateBtn').classList.add('is-busy');
   navigator.geolocation.getCurrentPosition(
     (pos) => {
-      document.getElementById('locateBtnIcon').textContent = '📍';
+      document.getElementById('locateBtn').classList.remove('is-busy');
       setOriginAndRoute(pos.coords.latitude, pos.coords.longitude);
     },
     () => {
-      document.getElementById('locateBtnIcon').textContent = '📍';
+      document.getElementById('locateBtn').classList.remove('is-busy');
       alert('Could not get your location. Try tapping the map instead.');
       armMapClick();
     },
