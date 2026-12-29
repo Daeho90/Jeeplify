@@ -651,22 +651,23 @@ if ($accountId) {
     .trip-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
     .trip-title { font-size: 13px; font-weight: 800; }
     .trip-sub { font-size: 10.5px; color: var(--muted); margin-top: 3px; line-height: 1.5; }
-    .trip-list { overflow-y: auto; display: flex; flex-direction: column; gap: 8px; -webkit-overflow-scrolling: touch; }
+    .trip-list { overflow-y: auto; -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+    .trip-list::-webkit-scrollbar { display: none; }
     .trip-opt {
-      display: flex; align-items: center; gap: 11px; padding: 11px 12px; cursor: pointer;
-      background: var(--card); border: 1px solid var(--border); border-radius: 14px;
-      transition: background .15s, border-color .15s;
+      display: flex; align-items: center; gap: 12px; padding: 9px 8px; cursor: pointer;
+      border-bottom: 1px solid var(--border); transition: background .15s;
     }
-    .trip-opt:active, .trip-opt.picked { background: rgba(16,185,129,.12); border-color: rgba(16,185,129,.4); }
-    .trip-ico { width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: rgba(245,158,11,.14); font-size: 17px; }
+    .trip-opt:last-child { border-bottom: none; }
+    .trip-opt:hover, .trip-opt:active, .trip-opt.picked { background: rgba(255,255,255,.06); }
+    .trip-num { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 800; color: #fff; text-shadow: 0 1px 2px rgba(0,0,0,.6); }
     .trip-text { flex: 1; min-width: 0; }
-    .trip-name { font-size: 12.5px; font-weight: 800; }
-    .trip-meta { font-size: 10.5px; color: var(--muted); margin-top: 3px; line-height: 1.45; }
-    .trip-meta.live { color: #34d399; font-weight: 700; }
-    .trip-go { font-size: 10px; font-weight: 700; color: var(--amber); flex-shrink: 0; }
+    .trip-name { font-size: 12.5px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .trip-meta { font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+    .trip-meta .live { color: #34d399; font-weight: 700; }
+    .trip-go { font-size: 18px; color: var(--muted); flex-shrink: 0; }
 
 
-    .trip-card { max-height: min(36vh, 300px); }
+    .trip-card { max-height: min(44vh, 340px); }
 .trip-actions { display: flex; align-items: center; gap: 4px; flex-shrink: 0; }
 .trip-change {
   display: none; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px;
@@ -693,9 +694,17 @@ if ($accountId) {
       /* panels open as a centred card above the bottom bar */
       .sheet { left: 0; right: 0; margin: 0 auto; max-width: 480px; }
     }
+  
+    /* weak / no internet notice */
+    .net-banner { position: fixed; left: 50%; top: calc(var(--safe-t) + 76px); transform: translateX(-50%);
+      z-index: 9999; display: none; white-space: nowrap; padding: 8px 16px; border-radius: 99px;
+      background: #b45309; color: #fff; font-size: 13px; font-weight: 600; pointer-events: none;
+      box-shadow: 0 4px 14px rgba(0,0,0,.3); }
+    .net-banner.visible { display: block; }
   </style>
 </head>
 <body>
+    <div class="net-banner" id="netBanner" role="status" aria-live="polite"></div>
 
 <!-- PROFILE CARD OVERLAY -->
 <div class="profile-card-overlay" id="profileOverlay" onclick="closeProfileCard()"></div>
@@ -1513,11 +1522,15 @@ function openJeepPopup(id) {
 async function pollJeepneys() {
   if (_polling || document.hidden) return;
   _polling = true;
+  // give up on a hanging request so a weak signal can't freeze the updates
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 12000);
   try {
-    const res = await fetch('api.php?action=live_jeepneys', { cache: 'no-store' });
-    if (!res.ok) return;
+    const res = await fetch('api.php?action=live_jeepneys', { cache: 'no-store', signal: ctl.signal });
+    if (!res.ok) { _netFail(); return; }
     const body = await res.json();
-    if (!body.ok) return;
+    if (!body.ok) { _netFail(); return; }
+    _netOk();
 
     const now = performance.now();
     const seen = new Set();
@@ -1545,10 +1558,28 @@ async function pollJeepneys() {
     if (_jeepReady) _fleetKick();
   } catch (e) {
     console.warn('Poll failed:', e);
+    _netFail();
   } finally {
+    clearTimeout(timer);
     _polling = false;
   }
 }
+/* ── weak / no internet notice ── */
+let _netFails = 0;
+function _netShow(text) {
+  const el = document.getElementById('netBanner');
+  el.textContent = text;
+  el.classList.toggle('visible', !!text);
+}
+function _netOk() { _netFails = 0; _netShow(''); }
+function _netFail() {
+  if (!navigator.onLine) _netShow('No internet. Retrying…');
+  else if (++_netFails >= 2) _netShow('Weak connection. Retrying…');   // ignore a single blip
+}
+window.addEventListener('offline', () => _netShow('No internet. Retrying…'));
+window.addEventListener('online', () => pollJeepneys());
+if (!navigator.onLine) _netShow('No internet. Retrying…');
+
 setInterval(pollJeepneys, POLL_MS);
 pollJeepneys();
 
@@ -2204,7 +2235,7 @@ async function showJeepsForPlace(lat, lng, name) {
     return;
   }
   document.getElementById('tripSub').textContent = near.length
-    ? `${near.length} modernized jeepney route${near.length > 1 ? 's' : ''} pass near here. Tap one to see the line.`
+    ? `${near.length} route${near.length > 1 ? 's pass' : ' passes'} near here`
     : `No route passes within ${NEAR_M} m. The closest one is shown below.`;
 
   document.getElementById('tripList').innerHTML = shown.map((o, i) => {
@@ -2213,17 +2244,18 @@ async function showJeepsForPlace(lat, lng, name) {
     const live = (o.r.jeepneys || []).filter(u => jeepData[u.account_id] && !jeepData[u.account_id].stale).length;
     const nu   = userOrigin ? _nearestLiveUnit(o.r, userOrigin.lat, userOrigin.lng) : null;
     const liveText = live
-      ? `● ${live} live now${nu ? ` · nearest ${nu.km.toFixed(1)} km from you` : ''}`
-      : 'No jeepney online on this route right now';
+      ? ` · <span class="live">● ${live} live${nu ? `, ${nu.km.toFixed(1)} km away` : ''}</span>`
+      : '';
+    const [, num, label] = o.r.name.match(/^(\d+)\s+(.*)$/) || [null, i + 1, o.r.name];
+    const colour = /^#[0-9a-f]{6}$/i.test(o.r.colour) ? o.r.colour : RL_COLOR;
     return `
       <div class="trip-opt" id="tripOpt${i}" onclick="pickTripOption(${i})">
-        <div class="trip-ico">🚌</div>
+        <div class="trip-num" style="background:${colour}">${esc(String(num))}</div>
         <div class="trip-text">
-          <div class="trip-name">${esc(o.r.name)}</div>
-          <div class="trip-meta">Drop-off about ${m} m from ${esc(name)} · ${walk} min walk</div>
-          <div class="trip-meta ${live ? 'live' : ''}">${liveText}</div>
+          <div class="trip-name">${esc(label)}</div>
+          <div class="trip-meta">${walk} min walk (${m} m)${liveText}</div>
         </div>
-        <span class="trip-go">View →</span>
+        <span class="trip-go">›</span>
       </div>`;
   }).join('');
 }
