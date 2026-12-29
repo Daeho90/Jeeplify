@@ -701,6 +701,16 @@ if ($accountId) {
       background: #b45309; color: #fff; font-size: 13px; font-weight: 600; pointer-events: none;
       box-shadow: 0 4px 14px rgba(0,0,0,.3); }
     .net-banner.visible { display: block; }
+  
+    /* compact route list */
+    #routesSheet { max-height: 62vh; }
+    #routesSheet .sheet-body { padding: 4px 14px 20px; scrollbar-width: none; }
+    #routesSheet .sheet-body::-webkit-scrollbar { display: none; }
+    #routesSheet .route-card { background: none; border: none; border-bottom: 1px solid var(--border); border-radius: 0; padding: 0; margin: 0; }
+    .route-row { display: flex; align-items: center; gap: 12px; padding: 10px 6px; cursor: pointer; }
+    .route-row:hover, .route-row:active { background: rgba(255,255,255,.06); }
+    #routesSheet .route-units { margin: 0 0 10px 48px; }
+    .route-credit { font-size: 10px; color: var(--muted); text-align: center; padding-top: 14px; }
   </style>
 </head>
 <body>
@@ -1110,23 +1120,30 @@ function renderRoutesSheet(routes) {
           ${etaText ? `<span class="lu-go">${etaText}</span>` : `<span class="lu-go">Locate →</span>`}
         </div>`;
     }).join('');
+    const [, num, label] = r.name.match(/^(\d+)\s+(.*)$/) || [null, '•', r.name];
+    const colour = /^#[0-9a-f]{6}$/i.test(r.colour) ? r.colour : RL_COLOR;
+    // data credit is shown once at the bottom instead of on every route
+    const desc = (r.description || '')
+      .replace(/Data:\s*©?\s*OpenStreetMap[^]*?\(ODbL\)\.?/i, '')
+      .replace(/Estimated path, not yet verified\.?/i, '').trim();
+    const info = [
+      r.live_count > 0 ? `<span class="live">● ${r.live_count} available now</span>` : 'No jeep online',
+      /estimated path/i.test(r.description || '') ? 'estimated path' : '',
+      desc ? esc(desc) : ''
+    ].filter(Boolean).join(' · ');
     return `
       <div class="route-card">
-        <div class="route-card-top">
-          <div>
-            <div class="route-name">${esc(r.name)}</div>
-            ${r.description ? `<div class="route-desc">${esc(r.description)}</div>` : ''}
+        <div class="route-row" onclick="showRouteLine(${r.id})">
+          <div class="trip-num" style="background:${colour}">${esc(num)}</div>
+          <div class="trip-text">
+            <div class="trip-name">${esc(label)}</div>
+            <div class="trip-meta">${info}</div>
           </div>
-          <button class="route-view-btn" onclick="showRouteLine(${r.id})">View route</button>
+          <span class="trip-go">›</span>
         </div>
-        <div class="route-stats">
-          <div class="route-stat"><span class="dot" style="background:#10b981"></span>${r.live_count} available now</div>
-        </div>
-        ${units
-          ? `<div class="route-units">${units}</div>`
-          : `<div class="route-units-empty">No jeepneys online on this route right now</div>`}
+        ${units ? `<div class="route-units">${units}</div>` : ''}
       </div>`;
-  }).join('');
+  }).join('') + '<div class="route-credit">Route data © OpenStreetMap contributors via Lugar.ph (ODbL)</div>';
 }
 
 function locateRouteUnit(accountId) {
