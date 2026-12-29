@@ -690,8 +690,8 @@ if ($accountId) {
       .profile-card.open { transform: translateY(0); }
       .profile-card::after { left: auto; right: 30px; transform: rotate(45deg); }
       .top-bar { top: 18px; left: 18px; right: 18px; }
-      .sheet { display: none !important; }
-      .sheet-overlay { display: none !important; }
+      /* panels open as a centred card above the bottom bar */
+      .sheet { left: 0; right: 0; margin: 0 auto; max-width: 480px; }
     }
   </style>
 </head>
@@ -1047,7 +1047,6 @@ const IS_LOGGED_IN = <?= $accountId ? 'true' : 'false' ?>;
 let routesCache = null;
 
 function openSheet(name) {
-  if (name === 'booking' && window.innerWidth >= 768) return;
   closeProfileCard();
   document.getElementById('sheetOverlay').classList.add('open');
   document.getElementById(name === 'routes' ? 'routesSheet' : 'bookingSheet').classList.add('open');
@@ -2227,7 +2226,6 @@ async function showJeepsForPlace(lat, lng, name) {
         <span class="trip-go">View →</span>
       </div>`;
   }).join('');
-  if (near.length) pickTripOption(0);
 }
 
 
@@ -2251,9 +2249,9 @@ function _drawWalk(lines) {
     id: WK_LINE, type: 'line', source: WK_SRC,
     layout: { 'line-join': 'round', 'line-cap': 'round' },
     paint: {
-      'line-color': _rlColor('#3b82f6'),
-      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 17, 7, 19, 10],
-      'line-dasharray': [1, 1.6]
+      'line-color': _rlColor('#9ca3af'),
+      'line-width': ['interpolate', ['linear'], ['zoom'], 11, 3, 17, 6, 19, 8],
+      'line-dasharray': [0, 2]     // zero-length dash + round cap = dots
     }
   }, map.getLayer('jeep-glow') ? 'jeep-glow' : undefined);
 }
