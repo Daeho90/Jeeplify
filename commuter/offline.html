@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jeeplify – Offline</title>
+<style>
+  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; text-align: center;
+         background: #080e1c; color: #f1f5f9; font-family: system-ui, sans-serif; padding: 24px; box-sizing: border-box; }
+  .bar { height: 14px; border-radius: 8px; background: #1e293b; margin: 10px auto; animation: pulse 1.4s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: .4; } }
+  h1 { font-size: 20px; margin: 22px 0 6px; }
+  p { color: #94a3b8; font-size: 14px; margin: 0 0 18px; }
+  button { background: #f59e0b; color: #111827; border: 0; border-radius: 99px; padding: 11px 26px; font-weight: 700; font-size: 14px; cursor: pointer; }
+</style>
+</head>
+<body>
+  <main>
+    <div class="bar" style="width:220px"></div>
+    <div class="bar" style="width:160px"></div>
+    <div class="bar" style="width:190px"></div>
+    <h1>No internet connection</h1>
+    <p>Jeeplify will reload when you're back online.</p>
+    <button onclick="location.reload()">Try again</button>
+  </main>
+  <script>window.addEventListener('online', () => location.reload());</script>
+</body>
+</html>

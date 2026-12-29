@@ -1593,6 +1593,8 @@ function _netFail() {
   if (!navigator.onLine) _netShow('No internet. Retrying…');
   else if (++_netFails >= 2) _netShow('Weak connection. Retrying…');   // ignore a single blip
 }
+// offline page instead of the browser's dinosaur
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(e => console.warn('SW:', e));
 window.addEventListener('offline', () => _netShow('No internet. Retrying…'));
 window.addEventListener('online', () => pollJeepneys());
 if (!navigator.onLine) _netShow('No internet. Retrying…');
