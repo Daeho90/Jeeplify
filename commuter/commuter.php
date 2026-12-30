@@ -711,6 +711,12 @@ if ($accountId) {
     .route-row:hover, .route-row:active { background: rgba(255,255,255,.06); }
     #routesSheet .route-units { margin: 0 0 10px 48px; }
     .route-credit { font-size: 10px; color: var(--muted); text-align: center; padding-top: 14px; }
+  
+    .route-search { padding: 10px 20px 8px; }
+    .route-search input { width: 100%; box-sizing: border-box; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--border2); background: var(--card); color: var(--text); font: 500 13px 'Montserrat', sans-serif; outline: none; }
+    #routesSheet .live-unit-row { margin-bottom: 6px; }
+    .eta-rank { width: 22px; height: 22px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; background: #f59e0b; color: #111827; font-size: 11px; font-weight: 800; }
+    .eta-locate { width: 100%; margin: 4px 0 8px; padding: 10px; border-radius: 12px; border: 1px solid rgba(245,158,11,.4); background: rgba(245,158,11,.12); color: var(--amber); font: 700 11.5px 'Montserrat', sans-serif; cursor: pointer; }
   </style>
 </head>
 <body>
@@ -756,6 +762,9 @@ if ($accountId) {
     <button class="sheet-close" onclick="closeSheets()">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
     </button>
+  </div>
+  <div class="route-search">
+    <input type="search" id="routeSearch" placeholder="Search route number or name…" autocomplete="off" oninput="renderRoutesSheet(routesCache)">
   </div>
   <div class="sheet-body" id="routesBody">
     <div class="sheet-empty">Loading routes…</div>
@@ -1098,38 +1107,98 @@ async function loadRoutes(force) {
 
 const ROUTE_STATUS_DOT = { on_route:'#10b981', traffic:'#f59e0b', maintenance:'#f97316', complete:'#6b7280', idle:'#9ca3af' };
 
+/* ── ETA to the rider, measured along the route line ── */
+const JEEP_M_PER_MIN = 250;          // assumed average jeepney speed (15 km/h)
+const etaPaths = new Map();          // route id -> [lng,lat] path
+
+function _etaMin(r, jeep) {          // null = can't tell, -1 = already passed
+  const path = etaPaths.get(r.id);
+  if (!path || !userOrigin) return null;
+  const me = _passes(path, userOrigin.lat, userOrigin.lng).filter(p => p.distM <= NEAR_M);
+  let at = _passes(path, +jeep.lat, +jeep.lng);
+  if (!me.length || !at.length) return null;
+  // a road used in both directions: pick the side the jeep is heading
+  if (jeep.heading != null) {
+    const same = at.filter(p => {
+      const i = Math.min(Math.floor(p.idx), path.length - 2);
+      const diff = Math.abs(_bearing(path[i][1], path[i][0], path[i + 1][1], path[i + 1][0]) - jeep.heading) % 360;
+      return Math.min(diff, 360 - diff) < 90;
+    });
+    if (same.length) at = same;
+  }
+  const from = at.reduce((x, y) => y.distM < x.distM ? y : x);
+  const cum = [0];
+  for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + _ptDist(path[i - 1], path[i]));
+  const metres = p => { const i = Math.min(Math.floor(p.idx), path.length - 2); return cum[i] + (p.idx - i) * (cum[i + 1] - cum[i]); };
+  const isLoop = _ptDist(path[0], path[path.length - 1]) < 300;
+  let best = Infinity;
+  me.forEach(p => {
+    let d = metres(p) - metres(from);
+    if (d < 0 && isLoop) d += cum[cum.length - 1];
+    if (d >= 0) best = Math.min(best, d);
+  });
+  return best === Infinity ? -1 : Math.max(1, Math.round(best / JEEP_M_PER_MIN));
+}
+
+// this route's online jeeps with their ETA, soonest first
+function _rankedJeeps(r) {
+  return (r.jeepneys || [])
+    .map(u => ({ u: { ...u, ...(jeepData[u.account_id] || {}) }, r }))
+    .filter(o => !o.u.stale)
+    .map(o => ({ ...o, eta: _etaMin(r, o.u) }))
+    .sort(_byEta);
+}
+const _etaKey = o => o.eta > 0 ? o.eta : Infinity;
+const _byEta = (a, b) => (_etaKey(a) === _etaKey(b) ? 0 : _etaKey(a) - _etaKey(b));
+
+async function _loadEtaPaths(routes) {
+  const missing = routes.filter(r => !etaPaths.has(r.id));
+  if (!missing.length) return;
+  await Promise.all(missing.map(async r => {
+    let c = null;
+    try { c = await getRouteCoords(r); } catch (e) { console.warn('Route skipped:', r.name, e); }
+    etaPaths.set(r.id, c && c.length > 1 ? c : null);
+  }));
+  renderRoutesSheet(routesCache);
+}
+
 function renderRoutesSheet(routes) {
   const body = document.getElementById('routesBody');
   if (!routes?.length) { body.innerHTML = '<div class="sheet-empty">No routes set up yet.</div>'; return; }
-  body.innerHTML = routes.map(r => {
-    const units = (r.jeepneys || []).map(u => {
-      const dot = ROUTE_STATUS_DOT[u.display_status] || ROUTE_STATUS_DOT.idle;
-      const etaText = u.eta_minutes != null
-        ? `~${u.eta_minutes} min${u.eta_dist_km != null ? ` · ${u.eta_dist_km} km` : ''}`
-        : null;
-      return `
-        <div class="live-unit-row" onclick="locateRouteUnit(${u.account_id})">
-          <span class="pulse-dot" style="background:${dot}"></span>
-          <div class="lu-text">
-            <div class="lu-code">${esc(u.unit_code)} <span style="font-weight:500;color:var(--muted)">· ${esc(u.plate_no)}</span></div>
-            <div class="lu-plate">
-              ${tripStatusBadge(u.display_status)}
-              ${u.departure_time ? `<span style="margin-left:6px">Departs ${esc(u.departure_time)}</span>` : ''}
-            </div>
-          </div>
-          ${etaText ? `<span class="lu-go">${etaText}</span>` : `<span class="lu-go">Locate →</span>`}
-        </div>`;
-    }).join('');
+  _loadEtaPaths(routes);
+
+  const q = document.getElementById('routeSearch').value.trim().toLowerCase();
+  const list = routes
+    .filter(r => !q || (/^\d{1,2}$/.test(q) ? r.name.startsWith(q.padStart(2, '0') + ' ') : r.name.toLowerCase().includes(q)))
+    .map(r => ({ r, jeeps: _rankedJeeps(r) }));
+  if (userOrigin) list.sort((a, b) => _byEta(a.jeeps[0] || {}, b.jeeps[0] || {}));
+
+  let html = userOrigin ? '' :
+    `<button class="eta-locate" onclick="document.getElementById('locateBtn').click()">📍 Turn on location to see which jeep arrives first</button>`;
+
+  // searching: every matching jeep in arrival order
+  if (q) {
+    const jeeps = list.flatMap(x => x.jeeps).sort(_byEta).slice(0, 10);
+    html += jeeps.map((o, i) => `
+      <div class="live-unit-row" onclick="locateRouteUnit(${o.u.account_id})">
+        <span class="eta-rank">${i + 1}</span>
+        <div class="lu-text">
+          <div class="lu-code">${esc(o.u.unit_code)} <span style="font-weight:500;color:var(--muted)">· ${esc(o.u.plate_no)}</span></div>
+          <div class="lu-plate">${esc(o.r.name)}</div>
+        </div>
+        <span class="lu-go">${o.eta > 0 ? `~${o.eta} min` : o.eta === -1 ? 'Passed you' : 'Locate →'}</span>
+      </div>`).join('');
+    if (!list.length) html += '<div class="sheet-empty">No route matches that.</div>';
+    else if (userOrigin && jeeps.length && !jeeps.some(o => o.eta)) html += '<div class="route-credit">No arrival time: you are more than 500 m from this route.</div>';
+  }
+
+  html += list.map(({ r, jeeps }) => {
     const [, num, label] = r.name.match(/^(\d+)\s+(.*)$/) || [null, '•', r.name];
     const colour = /^#[0-9a-f]{6}$/i.test(r.colour) ? r.colour : RL_COLOR;
-    // data credit is shown once at the bottom instead of on every route
-    const desc = (r.description || '')
-      .replace(/Data:\s*©?\s*OpenStreetMap[^]*?\(ODbL\)\.?/i, '')
-      .replace(/Estimated path, not yet verified\.?/i, '').trim();
+    const next = jeeps[0]?.eta > 0 ? ` · next in ~${jeeps[0].eta} min` : '';
     const info = [
-      r.live_count > 0 ? `<span class="live">● ${r.live_count} available now</span>` : 'No jeep online',
-      /estimated path/i.test(r.description || '') ? 'estimated path' : '',
-      desc ? esc(desc) : ''
+      jeeps.length ? `<span class="live">● ${jeeps.length} available${next}</span>` : 'No jeep online',
+      /estimated path/i.test(r.description || '') ? 'estimated path' : ''
     ].filter(Boolean).join(' · ');
     return `
       <div class="route-card">
@@ -1141,10 +1210,16 @@ function renderRoutesSheet(routes) {
           </div>
           <span class="trip-go">›</span>
         </div>
-        ${units ? `<div class="route-units">${units}</div>` : ''}
       </div>`;
-  }).join('') + '<div class="route-credit">Route data © OpenStreetMap contributors via Lugar.ph (ODbL)</div>';
+  }).join('');
+
+  body.innerHTML = html + '<div class="route-credit">Arrival times are estimates.<br>Route data © OpenStreetMap contributors via Lugar.ph (ODbL)</div>';
 }
+
+// keep the times fresh while the panel is open
+setInterval(() => {
+  if (routesCache && document.getElementById('routesSheet').classList.contains('open')) renderRoutesSheet(routesCache);
+}, 3000);
 
 function locateRouteUnit(accountId) {
   closeSheets();
