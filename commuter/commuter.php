@@ -1112,9 +1112,16 @@ const JEEP_M_PER_MIN = 250;          // assumed average jeepney speed (15 km/h)
 const etaPaths = new Map();          // route id -> [lng,lat] path
 
 function _etaMin(r, jeep) {          // null = can't tell, -1 = already passed
+  const a = _approach(r, jeep);
+  return a === null || a === -1 ? a : Math.max(1, Math.round(a.metres / JEEP_M_PER_MIN));
+}
+function _approach(r, jeep) {        // the jeep's way along its route to the rider
   const path = etaPaths.get(r.id);
   if (!path || !userOrigin) return null;
-  const me = _passes(path, userOrigin.lat, userOrigin.lng).filter(p => p.distM <= NEAR_M);
+  let me = _passes(path, userOrigin.lat, userOrigin.lng).filter(p => p.distM <= NEAR_M);
+  // where the route passes more than once, don't send the rider on a longer walk
+  const closest = Math.min(...me.map(p => p.distM));
+  me = me.filter(p => p.distM <= closest + 60);
   let at = _passes(path, +jeep.lat, +jeep.lng);
   if (!me.length || !at.length) return null;
   // a road used in both directions: pick the side the jeep is heading
@@ -1131,13 +1138,17 @@ function _etaMin(r, jeep) {          // null = can't tell, -1 = already passed
   for (let i = 1; i < path.length; i++) cum.push(cum[i - 1] + _ptDist(path[i - 1], path[i]));
   const metres = p => { const i = Math.min(Math.floor(p.idx), path.length - 2); return cum[i] + (p.idx - i) * (cum[i + 1] - cum[i]); };
   const isLoop = _ptDist(path[0], path[path.length - 1]) < 300;
-  let best = Infinity;
+  let best = null;
   me.forEach(p => {
     let d = metres(p) - metres(from);
     if (d < 0 && isLoop) d += cum[cum.length - 1];
-    if (d >= 0) best = Math.min(best, d);
+    if (d >= 0 && (!best || d < best.metres)) best = { metres: d, from, to: p };
   });
-  return best === Infinity ? -1 : Math.max(1, Math.round(best / JEEP_M_PER_MIN));
+  if (!best) return -1;
+  const i = Math.floor(best.from.idx), j = Math.floor(best.to.idx);
+  const mid = best.from.idx <= best.to.idx ? path.slice(i + 1, j + 1) : [...path.slice(i + 1), ...path.slice(0, j + 1)];
+  best.path = [best.from.point, ...mid, best.to.point];
+  return best;
 }
 
 // this route's online jeeps with their ETA, soonest first
@@ -1521,7 +1532,7 @@ function _jeepShowRule() {
   if (_jeepOnly) return id => _jeepOnly.has(id);
   const route = activeRouteId != null && (routesCache || []).find(r => r.id === activeRouteId);
   if (route) return (id, d) => d.route_name === route.name;
-  if (userOrigin) return (id, d, c) => _distM(userOrigin.lat, userOrigin.lng, c.lat, c.lng) <= NEARBY_M;
+  if (userOrigin) return (id, d, c) => String(id) === String(targetJeepId) || _distM(userOrigin.lat, userOrigin.lng, c.lat, c.lng) <= NEARBY_M;
   return () => true;
 }
 function _viewBox() {        // screen area plus a margin, so jeeps don't pop in at the edges
@@ -1749,14 +1760,14 @@ function makeUserEl(mode) {
   return el;
 }
 
-function findNearestJeepney(lat, lng) {
-  let best = null, bestDist = Infinity;
+// the jeep that will reach the rider first, counting only routes that pass near them
+function findNearestJeepney() {
+  let best = null;
   Object.entries(jeepData).forEach(([id, d]) => {
     if (d.stale) return; // skip offline units
-    const dLat = parseFloat(d.lat), dLng = parseFloat(d.lng);
-    if (!isFinite(dLat) || !isFinite(dLng)) return;
-    const dist = haversineKm(lat, lng, dLat, dLng);
-    if (dist < bestDist) { bestDist = dist; best = { id, d, dist }; }
+    const r = (routesCache || []).find(r => r.name === d.route_name);
+    const a = r && _approach(r, d);
+    if (a && a !== -1 && (!best || a.metres < best.a.metres)) best = { id, d, a };
   });
   return best;
 }
@@ -1800,153 +1811,99 @@ function setOriginAndRoute(lat, lng) {
   if (originMarker) originMarker.remove();
   originMarker = new tt.Marker({ element: makeUserEl(currentRouteMode) }).setLngLat([lng, lat]).addTo(map);
 
-  const nearest = findNearestJeepney(lat, lng);
-  if (!nearest) {
-    document.getElementById('routeInfoCard').classList.add('visible');
-    document.getElementById('ricTitle').textContent = 'No jeepneys online right now';
-    document.getElementById('ricHint').textContent = 'Check back in a bit, or browse routes below.';
-    document.getElementById('ricDistance').textContent = '—';
-    document.getElementById('ricDuration').textContent = '—';
-    return;
-  }
-  targetJeepId = nearest.id;
+  targetJeepId = null;
   document.getElementById('routeInfoCard').classList.add('visible');
-  document.getElementById('ricTitle').textContent = `Routing to ${nearest.d.unit_code || 'nearest jeepney'}`;
+  document.getElementById('ricTitle').textContent = 'Finding a jeepney heading your way…';
   drawRoute();
 }
 
-
+let _drTok = 0, _walkKey = '', _walkLine = null;
+function _removeApproach() {
+  [routeLayerId + '-walk', routeLayerId, routeLayerId + '-casing'].forEach(id => { if (map.getLayer(id)) map.removeLayer(id); });
+  [routeSourceId, routeSourceId + '-walk'].forEach(id => { if (map.getSource(id)) map.removeSource(id); });
+}
+function _setLine(src, coords, layers) {
+  const data = { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: coords } };
+  if (map.getSource(src)) { map.getSource(src).setData(data); return; }
+  map.addSource(src, { type: 'geojson', data });
+  layers.forEach(([id, paint]) => map.addLayer({ id, type: 'line', source: src, layout: { 'line-join': 'round', 'line-cap': 'round' }, paint }));
+}
+function _ric(title, dist, mins, hint) {
+  document.getElementById('ricTitle').textContent    = title;
+  document.getElementById('ricDistance').textContent = dist;
+  document.getElementById('ricDuration').textContent = mins;
+  document.getElementById('ricHint').textContent     = hint;
+}
 
 async function drawRoute() {
-  if (!userOrigin || !targetJeepId) return;
-  const d = jeepData[targetJeepId];
-  if (!d) return;
-  const destLat = parseFloat(d.lat), destLng = parseFloat(d.lng);
+  if (!userOrigin) return;
+  const tok = ++_drTok, me = userOrigin;
+  if (!routesCache) await loadRoutes();
+  if (routesCache) await _loadEtaPaths(routesCache);
+  if (tok !== _drTok || userOrigin !== me) return;
 
-  document.getElementById('ricHint').textContent = 'Calculating route…';
-  try {
-    // traffic=true + sectionType=traffic gives per-segment congestion data.
-    // Traffic data only applies meaningfully to 'car' mode; TomTom still
-    // accepts the params for pedestrian but sections will just come back empty.
-    const url = `https://api.tomtom.com/routing/1/calculateRoute/` +
-      `${userOrigin.lat},${userOrigin.lng}:${destLat},${destLng}/json` +
-      `?key=${TOMTOM_KEY}&travelMode=${currentRouteMode}&routeType=fastest` +
-      `&traffic=true&sectionType=traffic`;
-    const res  = await fetch(url);
-    const data = await res.json();
-    const route = data.routes?.[0];
-    if (!route) throw new Error('No route found');
+  // always the one arriving soonest; the map only moves for the first pick
+  const isFirst = targetJeepId === null;
+  const pick = findNearestJeepney();
 
-    const coords = [];
-    route.legs.forEach(leg => leg.points.forEach(p => coords.push([p.longitude, p.latitude])));
-
-    // Traffic color scale, same idea as Google Maps' green/yellow/red bands
-    const TRAFFIC_COLORS = {
-      0: '#10b981', // free flow
-      1: '#f59e0b', // minor delay
-      2: '#f97316', // moderate delay
-      3: '#ef4444', // heavy delay
-      4: '#7f1d1d', // severe / road closed
-    };
-
-    const trafficSections = (route.sections || []).filter(s => s.sectionType === 'TRAFFIC');
-    const features = [];
-
-    if (currentRouteMode === 'car' && trafficSections.length) {
-      // Walk the route and color each stretch by its traffic magnitude.
-      // Any point range not covered by a TRAFFIC section is free-flow (green).
-      let cursor = 0;
-      const sorted = [...trafficSections].sort((a,b) => a.startPointIndex - b.startPointIndex);
-      sorted.forEach(sec => {
-        if (sec.startPointIndex > cursor) {
-          features.push({
-            type: 'Feature',
-            properties: { color: TRAFFIC_COLORS[0] },
-            geometry: { type: 'LineString', coordinates: coords.slice(cursor, sec.startPointIndex + 1) },
-          });
-        }
-        const mag = sec.magnitudeOfDelay ?? 0;
-        features.push({
-          type: 'Feature',
-          properties: { color: TRAFFIC_COLORS[mag] || TRAFFIC_COLORS[0] },
-          geometry: { type: 'LineString', coordinates: coords.slice(sec.startPointIndex, sec.endPointIndex + 1) },
-        });
-        cursor = sec.endPointIndex;
-      });
-      if (cursor < coords.length - 1) {
-        features.push({
-          type: 'Feature',
-          properties: { color: TRAFFIC_COLORS[0] },
-          geometry: { type: 'LineString', coordinates: coords.slice(cursor) },
-        });
-      }
-    } else {
-      // Walking mode (or no traffic data): single solid color, as before
-      features.push({
-        type: 'Feature',
-        properties: { color: currentRouteMode === 'pedestrian' ? '#3b82f6' : '#10b981' },
-        geometry: { type: 'LineString', coordinates: coords },
-      });
-    }
-
-    const geojson = { type: 'FeatureCollection', features };
-
-    if (map.getLayer(routeLayerId)) map.removeLayer(routeLayerId);
-    if (map.getLayer(routeLayerId + '-casing')) map.removeLayer(routeLayerId + '-casing');
-    if (map.getSource(routeSourceId)) map.removeSource(routeSourceId);
-    map.addSource(routeSourceId, { type: 'geojson', data: geojson });
-
-    // Dark casing underneath for a bold, "popped" look
-    map.addLayer({
-      id: routeLayerId + '-casing',
-      type: 'line',
-      source: routeSourceId,
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: { 'line-color': '#0a1020', 'line-width': 11, 'line-opacity': 0.6 },
+  if (!pick) {
+    targetJeepId = null; _removeApproach(); _fleetKick();
+    const served = (routesCache || []).some(r => {
+      const path = etaPaths.get(r.id);
+      return path && _nearestOnPath(path, me.lat, me.lng).distM <= NEAR_M;
     });
-    // Colored traffic-aware line on top, using each feature's own color
-    map.addLayer({
-      id: routeLayerId,
-      type: 'line',
-      source: routeSourceId,
-      layout: { 'line-join': 'round', 'line-cap': 'round' },
-      paint: {
-        'line-color': ['get', 'color'],
-        'line-width': 7,
-        'line-opacity': 0.95,
-      },
-    });
-
-    const distKm = (route.summary.lengthInMeters / 1000).toFixed(1);
-    const mins   = Math.round(route.summary.travelTimeInSeconds / 60);
-    document.getElementById('ricDistance').textContent = `${distKm} km`;
-    document.getElementById('ricDuration').textContent  = `${mins} min`;
-    document.getElementById('ricHint').textContent = currentRouteMode === 'car'
-      ? 'Route colored by live traffic — green is clear, red is heavy.'
-      : 'Route updates automatically as the jeepney moves.';
-
-    const bounds = new tt.LngLatBounds();
-    coords.forEach(c => bounds.extend(c));
-    map.fitBounds(bounds, { padding: 80, duration: 500 });
-  } catch (err) {
-    console.warn('Routing failed:', err);
-    document.getElementById('ricHint').textContent = 'Could not calculate route — try again.';
+    _ric(served ? 'No jeepney is heading your way' : 'No route passes near you', '—', '—',
+         served ? 'None is online on the routes near you right now.' : `There is no jeepney route within ${NEAR_M} m of you.`);
+    return;
   }
+  targetJeepId = pick.id;
+  _fleetKick();
+
+  const { a } = pick, stop = a.to.point;
+  const walkM = Math.round(a.to.distM);
+  _setLine(routeSourceId, a.path, [
+    [routeLayerId + '-casing', { 'line-color': '#0a1020', 'line-width': 11, 'line-opacity': 0.6 }],
+    [routeLayerId, { 'line-color': '#3b82f6', 'line-width': 7, 'line-opacity': 0.95 }]
+  ]);
+  _ric(`${pick.d.unit_code || 'Jeepney'} · ${pick.d.route_name}`,
+       `${(a.metres / 1000).toFixed(1)} km`, `${Math.max(1, Math.round(a.metres / JEEP_M_PER_MIN))} min`,
+       walkM > 30 ? `Walk ${walkM} m to the route to catch it. Time is an estimate.` : 'Wait here. Time is an estimate.');
+
+  if (isFirst) {
+    const bounds = new tt.LngLatBounds();
+    [...a.path, [me.lng, me.lat]].forEach(c => bounds.extend(c));
+    map.fitBounds(bounds, { padding: { top: 120, bottom: 320, left: 50, right: 50 }, duration: 500 });
+  }
+
+  // dotted walk from the rider to where the jeep passes
+  if (walkM <= 30) {
+    if (map.getLayer(routeLayerId + '-walk')) { map.removeLayer(routeLayerId + '-walk'); map.removeSource(routeSourceId + '-walk'); }
+    return;
+  }
+  const key = `${me.lat},${me.lng},${stop}`;
+  if (key !== _walkKey) {
+    _walkKey = key;
+    _walkLine = await _walkCoords(me, { lat: stop[1], lng: stop[0] }).catch(() => null);
+  }
+  if (tok !== _drTok || userOrigin !== me || !_walkLine) return;
+  _setLine(routeSourceId + '-walk', _walkLine, [
+    [routeLayerId + '-walk', { 'line-color': '#9ca3af', 'line-width': 6, 'line-dasharray': [0, 2] }]
+  ]);
 }
 
 function clearRouteToJeepney() {
   userOrigin = null; targetJeepId = null; mapClickArmed = false;
   if (originMarker) { originMarker.remove(); originMarker = null; }
-  if (map.getLayer(routeLayerId)) map.removeLayer(routeLayerId);
-  if (map.getLayer(routeLayerId + '-casing')) map.removeLayer(routeLayerId + '-casing');
-  if (map.getSource(routeSourceId)) map.removeSource(routeSourceId);
+  _drTok++;
+  _removeApproach();
+  _fleetKick();
   document.getElementById('routeInfoCard').classList.remove('visible');
 }
 // Keep the route live: redraw every time the jeepney position updates
 const _originalPollJeepneys = pollJeepneys;
 setInterval(() => {
-  if (userOrigin && targetJeepId && jeepData[targetJeepId]) drawRoute();
-}, 8000);
+  if (userOrigin && document.getElementById('routeInfoCard').classList.contains('visible')) drawRoute();
+}, 3000);
 
 
 /* ── SEARCH (jeepneys + locations via Nominatim) ── */
