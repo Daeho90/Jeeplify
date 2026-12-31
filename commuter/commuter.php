@@ -1495,19 +1495,43 @@ function _fleetRender(now) {
   if (now - _lastDraw < 33) { _fleetRaf = requestAnimationFrame(_fleetRender); return; }  // ~30 fps
   _lastDraw = now;
   let animating = false;
+  const show = _jeepShowRule(), view = _viewBox();
   const features = [];
   for (const id in jeepFleet) {
     const f = jeepFleet[id], c = _fleetCurrent(f, now);
+    // only draw what the rider needs and can actually see
+    const d = jeepData[id];
+    if (!d || !show(+id, d, c) || !view(c)) continue;
     if (!c.done) animating = true;
     features.push({
       type: 'Feature',
-      properties: { id: +id, state: f.state, img: _jeepSprite(), hdg: ((c.heading % 360) + 360) % 360 },
+      properties: { id: +id, state: f.state, img: _jeepSprite(), colour: _jeepColour(d), hdg: ((c.heading % 360) + 360) % 360 },
       geometry: { type: 'Point', coordinates: [c.lng, c.lat] }
     });
     if (_openPopup && String(_openPopupId) === id) _openPopup.setLngLat([c.lng, c.lat]);
   }
   src.setData({ type: 'FeatureCollection', features });
   _fleetRaf = animating ? requestAnimationFrame(_fleetRender) : null;
+}
+const NEARBY_M = 1000;       // with location on, only jeeps this close are drawn
+const DOT_ZOOM = 14;         // below this zoom jeeps are dots, above it bus icons
+let _jeepOnly = null;        // ids picked by a search / trip, or null
+
+function _jeepShowRule() {
+  if (_jeepOnly) return id => _jeepOnly.has(id);
+  const route = activeRouteId != null && (routesCache || []).find(r => r.id === activeRouteId);
+  if (route) return (id, d) => d.route_name === route.name;
+  if (userOrigin) return (id, d, c) => _distM(userOrigin.lat, userOrigin.lng, c.lat, c.lng) <= NEARBY_M;
+  return () => true;
+}
+function _viewBox() {        // screen area plus a margin, so jeeps don't pop in at the edges
+  const b = map.getBounds(), w = b.getWest(), e = b.getEast(), so = b.getSouth(), n = b.getNorth();
+  const x = (e - w) * 0.25, y = (n - so) * 0.25;
+  return c => c.lng >= w - x && c.lng <= e + x && c.lat >= so - y && c.lat <= n + y;
+}
+function _jeepColour(d) {
+  const r = (routesCache || []).find(r => r.name === d.route_name);
+  return r && /^#[0-9a-f]{6}$/i.test(r.colour) ? r.colour : '#f59e0b';
 }
 function _fleetKick() { if (!_fleetRaf) _fleetRaf = requestAnimationFrame(_fleetRender); }
 
@@ -1551,7 +1575,16 @@ function _jeepInitLayers() {
     map.addSource('jeep-source', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
 
     map.addLayer({
-      id: 'jeep-glow', type: 'circle', source: 'jeep-source',
+      id: 'jeep-dots', type: 'circle', source: 'jeep-source', maxzoom: DOT_ZOOM,
+      paint: {
+        'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 3, 14, 6],
+        'circle-color': ['get', 'colour'],
+        'circle-stroke-width': 1,
+        'circle-stroke-color': '#ffffff'
+      }
+    });
+    map.addLayer({
+      id: 'jeep-glow', type: 'circle', source: 'jeep-source', minzoom: DOT_ZOOM,
       paint: {
         'circle-radius': ['interpolate', ['linear'], ['zoom'], 10, 4, 13, 8, 15, 14, 17, 24, 19, 46],
         'circle-color': JEEP_GLOW,
@@ -1564,7 +1597,7 @@ function _jeepInitLayers() {
       }
     });
     map.addLayer({
-      id: 'jeep-icons', type: 'symbol', source: 'jeep-source',
+      id: 'jeep-icons', type: 'symbol', source: 'jeep-source', minzoom: DOT_ZOOM,
       layout: {
         'icon-image': ['get', 'img'],
         'icon-size': ['interpolate', ['linear'], ['zoom'], 10, 0.05, 13, 0.09, 15, 0.17, 17, 0.28, 19, 0.5],
@@ -1578,6 +1611,9 @@ function _jeepInitLayers() {
     });
 
     map.on('click', 'jeep-icons', e => openJeepPopup(e.features[0].properties.id));
+    map.on('click', 'jeep-dots', e => openJeepPopup(e.features[0].properties.id));
+    map.on('moveend', _fleetKick);
+    loadRoutes();                       // route colours for the dots
     map.on('mouseenter', 'jeep-icons', () => { map.getCanvas().style.cursor = 'pointer'; });
     map.on('mouseleave', 'jeep-icons', () => { map.getCanvas().style.cursor = ''; });
 
@@ -1594,9 +1630,8 @@ function _jeepApplyTheme() {
   if (_jeepReady) _fleetKick();
 }
 function _jeepSetFilter(ids) {            // ids = array to show only those, null = show all
-  if (!_jeepReady) return;
-  const f = ids === null ? null : ['in', ['get', 'id'], ['literal', ids]];
-  ['jeep-glow', 'jeep-icons'].forEach(l => map.setFilter(l, f));
+  _jeepOnly = ids === null ? null : new Set(ids);
+  if (_jeepReady) _fleetKick();
 }
 
 function openJeepPopup(id) {
@@ -1642,9 +1677,10 @@ async function pollJeepneys() {
     if (_openPopup && jeepData[_openPopupId]) _openPopup.setHTML(buildPopup(jeepData[_openPopupId]));
 
     const count = seen.size;
+    const near = userOrigin ? Object.values(jeepFleet).filter(f => _distM(userOrigin.lat, userOrigin.lng, f.to.lat, f.to.lng) <= NEARBY_M).length : null;
 
         document.getElementById('liveCount').textContent =
-      count + (count === 1 ? ' jeepney live' : ' jeepneys live');
+      (near === null ? '' : near + ' near you · ') + count + (count === 1 ? ' jeepney live' : ' jeepneys live');
     document.getElementById('livePill').classList.toggle('visible', count > 0);
 
     if (_jeepReady) _fleetKick();
@@ -2177,6 +2213,7 @@ async function showRouteLine(routeId, opts = {}) {
     new tt.Marker({ element: _routeEndEl('#ef4444') }).setLngLat(coords[coords.length - 1]).addTo(map),
   ];
   activeRouteId = r.id;
+  _fleetKick();
   document.getElementById('routeChipName').textContent = r.name;
   document.getElementById('routeChip').classList.add('visible');
 
@@ -2194,6 +2231,7 @@ function clearRouteLine() {
   routeEndMarkers.forEach(m => m.remove());
   routeEndMarkers = [];
   activeRouteId = null;
+  _fleetKick();
   document.getElementById('routeChip').classList.remove('visible');
 }
 
